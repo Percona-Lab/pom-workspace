@@ -537,6 +537,12 @@ in [`docs/architecture.md`](docs/architecture.md).
 `build pmm` runs PMM's `run-all` inside the container: it rebuilds `pmm-managed`,
 `pmm-agent`, `qan-api2` and `vmproxy` and restarts each under supervisord.
 
+`pmm-managed` is built without Go's race detector. PMM's dev target turns it on, and
+the race runtime's memory grows by about 2G a day until the box runs out. Set
+`OM_PMM_RACE=1` to build with it for a session spent hunting data races; changing the
+setting makes the next `./om start pmm` rebuild. `pmm-agent`'s dev target always uses
+`-race`, so `build pmm` still builds that one with it.
+
 `build ui` is how UI edits reach the browser — this path deploys a static bundle, there is
 no Vite in front of it. `./om start pmm` does it automatically **only** when the deployed
 bundle carries no SEP routes at all, so after editing `pmm/ui` you need the explicit
