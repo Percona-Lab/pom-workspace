@@ -324,6 +324,15 @@ PMM_WORKDIR=/root/go/src/github.com/percona/pmm
 PMM_UI_DIR=/usr/share/pmm-ui
 # Records which working-tree build the container is running; see ensure_pmm_managed.
 PMM_MANAGED_STAMP=/usr/sbin/.pmm-managed.om-stamp
+# pmm-managed is built without Go's race detector unless OM_PMM_RACE=1. PMM's
+# release-dev target adds -race on amd64, and the race runtime's own memory grows
+# for as long as the process runs: ~2G a day on a stack left up, until the host
+# runs out of memory. Opt in for a session spent hunting data races;
+# reports land in /srv/logs/pmm-managed.log. pmm-agent's dev target hardcodes -race,
+# so `./om build pmm` still builds that one with it.
+PMM_RACE="${OM_PMM_RACE:-0}"
+PMM_MAKE_ARGS=()
+[[ "$PMM_RACE" == "1" ]] || PMM_MAKE_ARGS=(PMM_RACE_FLAG=)
 # A string that only the working tree's router emits (lib/constants.ts ::
 # SEP_MYSQL_BACKUPS_PATH). Its presence in the deployed bundle is the cheap
 # "is this our UI, with the SEP apps?" probe.
@@ -1277,6 +1286,12 @@ pmm_tree_fingerprint() {
   ) | sha1sum | cut -c1-16
 }
 
+# What the stamp records: the tree plus the race setting, so flipping OM_PMM_RACE
+# rebuilds on the next start instead of keeping the other kind of binary.
+pmm_managed_stamp() {
+  printf '%s-race%s' "$(pmm_tree_fingerprint)" "$PMM_RACE"
+}
+
 # Rebuilds pmm-managed from the working tree when the container is not already
 # running that build.
 #
@@ -1295,7 +1310,7 @@ ensure_pmm_managed() {
     return 0
   fi
 
-  local want; want="$(pmm_tree_fingerprint)"
+  local want; want="$(pmm_managed_stamp)"
   local have
   have="$(docker exec -i --user root "$PMM_CONTAINER" cat "$PMM_MANAGED_STAMP" 2>/dev/null || true)"
   if [[ "$force" != "1" && -n "$have" && "$have" == "$want" ]]; then
@@ -1304,6 +1319,9 @@ ensure_pmm_managed() {
   fi
 
   info "pmm-managed: compiling the working tree over the image's binary (a minute or two)"
+  if [[ "$PMM_RACE" == "1" ]]; then
+    dim "pmm-managed: with -race (OM_PMM_RACE=1); its memory grows until restarted"
+  fi
   local log; log="$(log_file pmm-managed-build)"
   mkdir -p "$LOG_DIR"
   # As root: the module cache under /root/go is not writable by the default user, and
@@ -1311,7 +1329,7 @@ ensure_pmm_managed() {
   docker exec -i --user root "$PMM_CONTAINER" \
     git config --global --add safe.directory "$PMM_WORKDIR" >/dev/null 2>&1 || true
   if docker exec -i --user root --workdir="$PMM_WORKDIR" "$PMM_CONTAINER" \
-       make run-managed-ci >"$log" 2>&1; then
+       make run-managed-ci "${PMM_MAKE_ARGS[@]}" >"$log" 2>&1; then
     docker exec -i --user root "$PMM_CONTAINER" \
       sh -c "printf '%s' '$want' > '$PMM_MANAGED_STAMP'" >/dev/null 2>&1 || true
     ok "pmm-managed: deployed from the working tree"
@@ -2242,10 +2260,10 @@ cmd_build() {
   # the safe.directory exception.
   docker exec -i --user root "$PMM_CONTAINER" \
     git config --global --add safe.directory "$PMM_WORKDIR" >/dev/null 2>&1 || true
-  docker exec -i --user root --workdir="$PMM_WORKDIR" "$PMM_CONTAINER" make run-all
+  docker exec -i --user root --workdir="$PMM_WORKDIR" "$PMM_CONTAINER" make run-all "${PMM_MAKE_ARGS[@]}"
   # Stamp it so `./om start pmm` does not immediately rebuild what was just built.
   docker exec -i --user root "$PMM_CONTAINER" \
-    sh -c "printf '%s' '$(pmm_tree_fingerprint)' > '$PMM_MANAGED_STAMP'" >/dev/null 2>&1 || true
+    sh -c "printf '%s' '$(pmm_managed_stamp)' > '$PMM_MANAGED_STAMP'" >/dev/null 2>&1 || true
   ok "pmm-managed, pmm-agent, qan-api2 and vmproxy rebuilt from your tree"
 }
 
