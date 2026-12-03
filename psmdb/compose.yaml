@@ -60,6 +60,12 @@ x-node: &node
   restart: unless-stopped
   networks: [pmm]
   cgroup: host
+  # om_dbops' createUser/dropUser steps (route-a import and release) run a mongosh
+  # script the DB node downloads from SEP's backend at host.docker.internal:8000,
+  # the same path the client nodes' om_bootstrap uses. Docker on Linux does not
+  # resolve that name by default, so without this the create/drop step hangs.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
   # Nomad builds a task directory per allocation and bind-mounts /secrets and
   # /local into it — even under raw_exec, which does no chroot. Without mount
   # privileges every task dies in its setup hook before the payload runs:
