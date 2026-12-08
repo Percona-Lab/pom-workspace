@@ -234,14 +234,15 @@ Everything is idempotent — containers get recreated onto existing data volumes
 | `compose.yaml` | four database profiles + `pmm-client`, MinIO, joins `pmm_default` |
 | `bootstrap.sh` | generates `secrets/keyfile`, checks the network exists |
 | `systemd/pmm-agent.service` | the one unit both images run |
-| `systemd/mongo.service`, `pbm-agent.service`, `cluster-init.service`, `register.service` | the four database units, `WITH_PSMDB=1` only |
+| `systemd/mongo.service`, `cluster-init.service`, `register.service` | three of the database units, `WITH_PSMDB=1` only |
+| `systemd/pbm-agent.service.d/om-sandbox.conf` | the fourth: a drop-in for the PBM package's own `pbm-agent.service`, which runs as shipped |
 | `systemd/register-client.service` | the readiness one-shot, `WITH_PSMDB=0` only |
 | `scripts/entrypoint.sh` | renders the mongod/mongos config from the environment |
 | `scripts/run-mongo.sh` | mongod or mongos, one program either way |
 | `scripts/run-pmm-agent.sh` | waits for PMM, `pmm-agent setup`, then the agent |
-| `scripts/run-pbm-agent.sh` | pbm-agent, idle on mongos and arbiters |
+| `scripts/wait-pbm-uri.sh` | holds pbm-agent until `register.sh` has written `/etc/default/pbm-agent`; the agent does not run on a mongos, an arbiter or a standalone |
 | `scripts/cluster-init.sh` | `rs.initiate` + root user + PBM store; `sh.addShard` on a mongos |
-| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…`, writes `/root/.mongodb_uri` |
+| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…`, writes `/root/.mongodb_uri` and `/etc/default/pbm-agent` |
 | `scripts/register-client.sh` | the same readiness marker, on a host with nothing to register |
 
 ---

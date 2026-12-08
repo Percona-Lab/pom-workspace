@@ -119,6 +119,13 @@ if [ "$ROLE" = "client" ]; then
     exec "$@"
 fi
 
+# PBM belongs on data-bearing replica set members and config servers; compose sets
+# PBM_ENABLED=0 on standalones and arbiters, and a mongos has no storage to back up.
+# pbm-agent.service's drop-in skips the unit while this file exists.
+if [ "$ROLE" = "mongos" ] || [ "${PBM_ENABLED:-1}" != "1" ]; then
+    touch /run/om-no-pbm-agent
+fi
+
 install_keyfile
 if [ "$ROLE" = "mongos" ]; then
     write_mongos_conf

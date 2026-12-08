@@ -844,7 +844,7 @@ As configured by this workspace's `pmm/.env` and `om`:
 | Program | Supervised as | Notes |
 | --- | --- | --- |
 | `mongod` / `mongos` | `mongo` | port per role: 27017 mongod/mongos, 27018 shardsvr, 27019 configsvr |
-| `pbm-agent` | `pbm-agent` | idle on `mongos` and arbiters (`PBM_ENABLED=0`) |
+| `pbm-agent` | `pbm-agent` | the PBM package's unit, URI in `/etc/default/pbm-agent`; not started on `mongos`, arbiters and standalones (`PBM_ENABLED=0`) |
 | `pmm-agent` | `pmm-agent` | dials `pmm-server:8443`; starts the Nomad client as a child |
 | nomad client | (child of pmm-agent) | `/usr/local/percona/pmm/tools/nomad`, RPC to `pmm-server:4647` |
 | `cluster-init.sh` | `cluster-init` | one-shot on the `RS_BOOTSTRAP` member |

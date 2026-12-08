@@ -280,11 +280,14 @@ RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
     && ln -sf /etc/systemd/system/pmm-agent.service \
         /etc/systemd/system/multi-user.target.wants/pmm-agent.service \
     && if [ "${WITH_PSMDB}" = "1" ]; then \
-        for unit in mongo pbm-agent cluster-init register; do \
+        for unit in mongo cluster-init register; do \
             cp "/srv/systemd/${unit}.service" /etc/systemd/system/; \
             ln -sf "/etc/systemd/system/${unit}.service" \
                 "/etc/systemd/system/multi-user.target.wants/${unit}.service"; \
         done \
+        && cp -r /srv/systemd/pbm-agent.service.d /etc/systemd/system/ \
+        && ln -sf /usr/lib/systemd/system/pbm-agent.service \
+            /etc/systemd/system/multi-user.target.wants/pbm-agent.service \
         && ln -sf /dev/null /etc/systemd/system/mongod.service; \
     else \
         cp /srv/systemd/register-client.service /etc/systemd/system/ \

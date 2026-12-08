@@ -67,6 +67,18 @@ printf 'mongodb://%s:%s@127.0.0.1:%s/?authSource=admin\n' \
 chmod 600 /root/.mongodb_uri
 log "wrote /root/.mongodb_uri"
 
+# pbm-agent takes its URI from /etc/default/pbm-agent, where PBM's documentation puts it;
+# the package ships the file with a placeholder. Root-only: systemd reads it as root
+# before it starts the agent as mongod. The first line is what wait-pbm-uri.sh waits for.
+{
+    echo "# written by register.sh"
+    printf 'PBM_MONGODB_URI="mongodb://%s:%s@127.0.0.1:%s/admin?authSource=admin"\n' \
+        "$MONGO_ROOT_USER" "$MONGO_ROOT_PASSWORD" "$MONGO_PORT"
+} > /etc/default/pbm-agent.new
+chmod 600 /etc/default/pbm-agent.new
+mv /etc/default/pbm-agent.new /etc/default/pbm-agent
+log "wrote /etc/default/pbm-agent"
+
 # pmm-agent must be connected before pmm-admin can add anything.
 until pmm-admin status >/dev/null 2>&1; do
     log "waiting for pmm-agent to connect ..."
