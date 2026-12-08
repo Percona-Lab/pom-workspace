@@ -4564,18 +4564,25 @@ fi
 step "Operations on (a new PMM starts with it off)"
 docker exec pmm-server curl -sf -X PUT -H 'Content-Type: application/json' -d '{"enable_om": true}' \
   127.0.0.1:7772/v1/server/settings </dev/null >/dev/null
-./om inventory sync </dev/null || echo "inventory sync exited $? (the sync that turning Operations on starts may still be running)"
+if sync_out="$(./om inventory sync </dev/null 2>&1)"; then
+  echo "inventory synced"
+elif grep -q SyncInstanceAlreadyInProgress <<<"$sync_out"; then
+  echo "inventory sync already running: turning Operations on started one"
+else
+  printf '%s\n' "$sync_out" | tail -n 20
+  echo "inventory sync failed; it runs by itself within 15 minutes"
+fi
 
 step "check"
 health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}no healthcheck{{end}}' pmm-server || echo missing)"
 om_on="$(docker exec pmm-server curl -sf 127.0.0.1:7772/v1/server/settings </dev/null | jq -r '.settings.om_enabled // false' || true)"
-sep="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8000/ || true)"
+sep="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8000/api/openapi.json || true)"
 ./om status </dev/null || true
 echo "pmm-server $health, Operations enabled: $om_on, SEP backend HTTP $sep"
 problems=()
 [[ "$health" == healthy ]] || problems+=("pmm-server is $health")
 [[ "$om_on" == true ]] || problems+=("Operations is off")
-[[ "$sep" =~ ^[234] ]] || problems+=("the SEP backend does not answer on :8000")
+[[ "$sep" == 200 ]] || problems+=("the SEP backend does not serve /api/openapi.json on :8000")
 if (( ${#problems[@]} )); then
   echo "DEPLOY_FAILED: ${problems[*]}; the lease stays held until it expires or ./om lease release"
   exit 1

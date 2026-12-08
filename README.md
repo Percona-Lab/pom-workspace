@@ -338,7 +338,8 @@ tree's UI automatically but not your backend changes. See §8.
 A host runs one stack, and its run state (pids, logs, the dev/release choice, the lease)
 lives in `~/.local/state/om` (`$OM_STATE_DIR`), not in the checkout. `./om` from any
 checkout or worktree therefore drives the same stack. An older `./om` kept that state in
-`.om/`; the first run of a newer one moves it.
+`.om/`; the first run of a newer one moves it, so a script that still reads
+`.om/logs/sep-backend.log` finds nothing: read `~/.local/state/om/logs/`, or use `./om logs`.
 
 Commands that change the stack (`bootstrap`, `setup`, `env`, `start`, `restart`,
 `reregister`, `build`, `topology run`, `inventory run|sync|config`) take a free lease for
@@ -627,7 +628,7 @@ reset: it takes the VM's lease first and stops with exit code 3 if someone else 
 refuses if tracked files are modified there, copies the dotenv files and run state to
 `~/env-backup-<time>`, checks out the branch and its submodules, and restarts PMM and the
 SEP backend. Either way it turns Operations on, checks that pmm-server is healthy and the
-SEP backend answers, and releases the lease. The work runs detached on the VM, so a dropped
+SEP backend serves `/api/openapi.json`, and releases the lease. The work runs detached on the VM, so a dropped
 connection does not stop it halfway; its log is `~/.om-chaos/deploy-<time>.log`. A switch
 does not rebuild SEP's venv or the frontend's packages: when a branch changes those, run
 `./om setup` there.
