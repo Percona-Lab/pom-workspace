@@ -1,0 +1,16 @@
+# Breaks a database fault node after it has registered with PMM - see
+# /srv/fault/db-fault.sh. Enabled by apply-fault.sh only for OM_NODE_FAULT=db-auth
+# or db-down; installed but inert on every other fault node.
+[Unit]
+Description=Apply this om fault node's database fault after registration
+After=register.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/srv/fault/db-fault.sh
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

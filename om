@@ -109,6 +109,10 @@
 #             pmm-client-rocky-node00.. (psmdb/compose.yaml; each needs pmm
 #             running first). Rocky exists to give SEP's om_bootstrap app's
 #             dnf/rpm install path a host to actually run against.
+#             faults - one node per deliberate fault (faults-no-pypi, faults-crash,
+#             faults-mongod-present, faults-db-auth, ...), each making an
+#             inventory scan or a MongoDB install fail in one known way; the
+#             table in psmdb/compose.yaml says which error each should produce.
 # Groups:     sep (= sep-backend + sep-frontend), clusters (= all four PSMDB
 #             topologies, also spelled psmdb), all
 #
@@ -394,7 +398,19 @@ CLIENT_POOLS=("$CLIENT_ROCKY_PROFILE" "$CLIENT_PROFILE")
 # Everything that is a sandbox node container, database-bearing or not: what the
 # /etc/hosts block covers, what a bare `./om stop` remembers, and what `./om start`
 # with no arguments brings back.
-NODE_PROFILES=("${PSMDB_PROFILES[@]}" "${CLIENT_POOLS[@]}")
+# Fault nodes: ordinary sandbox nodes, each broken in one deliberate way, so every
+# error the Operations pages can report - a scan's last_error_code, a MongoDB
+# install failing at a given step - has a node that produces it on demand. One
+# compose profile for all of them plus a private one per node, like the client
+# pools. Each image is built FROM the image the node would otherwise run
+# (psmdb/fault/Dockerfile); psmdb/compose.yaml's `faults` block lists what each
+# node is expected to produce. FAULT_NODES must match the services declared there.
+FAULT_PROFILE=faults
+FAULT_CLIENT_IMAGE="openmanager/pmm-client-node-rocky-fault:3"
+FAULT_DB_IMAGE="openmanager/psmdb-node-fault:7.0"
+FAULT_NODES=(no-pypi no-python crash silent hang mongod-present low-disk no-repo port-busy db-auth db-down)
+
+NODE_PROFILES=("${PSMDB_PROFILES[@]}" "${CLIENT_POOLS[@]}" "$FAULT_PROFILE")
 
 NODE_MIN="22.22.0"
 PNPM_PIN="11.1.3"
@@ -1700,6 +1716,15 @@ client_node_name() {
   return 1
 }
 
+# True when the argument names one of the declared fault nodes.
+fault_node_name() {
+  local f
+  for f in "${FAULT_NODES[@]}"; do
+    [[ "$1" == "$FAULT_PROFILE-$f" ]] && return 0
+  done
+  return 1
+}
+
 client_node_names() {
   local pool n
   for pool in "${CLIENT_POOLS[@]}"; do
@@ -1864,6 +1889,36 @@ ensure_node_image() {
   ok "image built"
 }
 
+# The fault node images for one `faults` profile: the whole pool needs both, one
+# node only the image it runs. Unlike ensure_node_image these are rebuilt on every
+# start - they are three small layers over a cached base, so a rebuild costs
+# seconds, and it means an edit under psmdb/fault/ is never silently ignored.
+build_fault_image() {
+  local image="$1" base="$2"
+  ( cd "$PSMDB_DIR" && docker build -q -f fault/Dockerfile \
+      --build-arg BASE_IMAGE="$base" -t "$image" . >/dev/null ) \
+    || die "failed to build $image"
+}
+
+ensure_fault_images() {
+  local profile="$1" client=1 db=1
+  case "$profile" in
+    "$FAULT_PROFILE") ;;
+    "$FAULT_PROFILE"-db-*) client=0 ;;
+    *) db=0 ;;
+  esac
+  if [[ "$client" -eq 1 ]]; then
+    ensure_node_image "$CLIENT_ROCKY_IMAGE" --build-arg WITH_PSMDB=0 --build-arg BASE_OS=rocky
+    build_fault_image "$FAULT_CLIENT_IMAGE" "$CLIENT_ROCKY_IMAGE"
+  fi
+  if [[ "$db" -eq 1 ]]; then
+    ensure_node_image "$PSMDB_IMAGE"
+    build_fault_image "$FAULT_DB_IMAGE" "$PSMDB_IMAGE"
+    [[ -f "$PSMDB_DIR/secrets/keyfile" ]] || ( cd "$PSMDB_DIR" && ./bootstrap.sh >/dev/null )
+  fi
+  ok "fault node image(s) built from psmdb/fault/"
+}
+
 # True when any of this profile's existing containers is pinned to a pmm_default
 # that no longer exists.
 #
@@ -1920,6 +1975,9 @@ start_sandbox_node() {
   case "$profile" in
     "$CLIENT_ROCKY_PROFILE"*)
       ensure_node_image "$CLIENT_ROCKY_IMAGE" --build-arg WITH_PSMDB=0 --build-arg BASE_OS=rocky
+      ;;
+    "$FAULT_PROFILE"*)
+      ensure_fault_images "$profile"
       ;;
     "$CLIENT_PROFILE"*)
       ensure_node_image "$CLIENT_IMAGE" --build-arg WITH_PSMDB=0
@@ -2620,6 +2678,17 @@ cmd_status() {
         status_line "$pool" 1 "stopped - ./om start ${pool}-node00"
       fi
     done
+
+    echo
+    info "Fault nodes, $FAULT_PROFILE (psmdb/compose.yaml)"
+    cup="$(psmdb_running "$FAULT_PROFILE")"
+    if [[ "${cup:-0}" -gt 0 ]]; then
+      status_line "$FAULT_PROFILE" 0 "${cup}/${#FAULT_NODES[@]} node(s) up - each broken one way, see psmdb/compose.yaml"
+      names="$(docker ps --format '{{.Names}}' | grep -E "^${FAULT_PROFILE}-" | sort | paste -sd' ' -)"
+      [[ -n "$names" ]] && dim "$names"
+    else
+      status_line "$FAULT_PROFILE" 1 "stopped - ./om start faults, or one: ./om start faults-crash"
+    fi
   fi
 
   echo
@@ -2656,7 +2725,8 @@ cmd_logs() {
       if [[ -n "$follow" ]]; then docker logs -f --tail=200 "$PMM_CONTAINER"
       else docker logs --tail=200 "$PMM_CONTAINER"; fi ;;
     standalone|replicaset-single|replicaset-cluster|sharded-cluster \
-    |pmm-client|pmm-client-node[0-9][0-9]|pmm-client-rocky|pmm-client-rocky-node[0-9][0-9])
+    |pmm-client|pmm-client-node[0-9][0-9]|pmm-client-rocky|pmm-client-rocky-node[0-9][0-9] \
+    |faults|faults-*)
       # No om-managed log file: these are compose services, so defer to compose.
       # A single client node works here too, because its own name is also a
       # compose profile - see the pmm-client(-rocky) blocks in psmdb/compose.yaml.
@@ -2671,7 +2741,7 @@ cmd_logs() {
       local f; f="$(log_file "$comp")"
       [[ -f "$f" ]] || die "no log yet for $comp"
       if [[ -n "$follow" ]]; then tail -f "$f"; else tail -n 200 "$f"; fi ;;
-    "") die "usage: ./om logs <pmm|extensions|sep-backend|sep-frontend|replicaset-cluster|replicaset-single|standalone|sharded-cluster|pmm-client[-nodeNN]|pmm-client-rocky[-nodeNN]> [-f]" ;;
+    "") die "usage: ./om logs <pmm|extensions|sep-backend|sep-frontend|replicaset-cluster|replicaset-single|standalone|sharded-cluster|pmm-client[-nodeNN]|pmm-client-rocky[-nodeNN]|faults[-<fault>]> [-f]" ;;
     *)  die "unknown component '$comp'" ;;
   esac
 }
@@ -3500,6 +3570,11 @@ expand_components() {
       # rocky existed, rather than silently growing to mean both.
       pmm-client|pmm-clients|clients) COMPONENTS+=("$CLIENT_PROFILE") ;;
       pmm-client-rocky|pmm-clients-rocky|clients-rocky) COMPONENTS+=("$CLIENT_ROCKY_PROFILE") ;;
+      faults|fault-nodes) COMPONENTS+=("$FAULT_PROFILE") ;;
+      "$FAULT_PROFILE"-*)
+        fault_node_name "$a" || die "unknown fault node '$a' ($(printf "$FAULT_PROFILE-%s\n" "${FAULT_NODES[@]}" | paste -sd'|' -))"
+        COMPONENTS+=("$a")
+        ;;
       *)
         client_node_name "$a" || die "unknown component '$a' (pmm|sep-backend|sep-frontend|sep|all|clusters|standalone|replicaset-single|replicaset-cluster|sharded-cluster|pmm-client|pmm-client-rocky|$(client_node_names | paste -sd'|' -))"
         COMPONENTS+=("$a")
@@ -3531,6 +3606,7 @@ cmd_start() {
       standalone|replicaset-single|replicaset-cluster|sharded-cluster) start_sandbox_node "$c" ;;
       pmm-client|pmm-client-node[0-9][0-9]) start_sandbox_node "$c" ;;
       pmm-client-rocky|pmm-client-rocky-node[0-9][0-9]) start_sandbox_node "$c" ;;
+      "$FAULT_PROFILE"|"$FAULT_PROFILE"-*) start_sandbox_node "$c" ;;
     esac
   done
   echo
@@ -3560,6 +3636,7 @@ cmd_stop() {
       standalone|replicaset-single|replicaset-cluster|sharded-cluster) stop_sandbox_node "$c" ;;
       pmm-client|pmm-client-node[0-9][0-9]) stop_sandbox_node "$c" ;;
       pmm-client-rocky|pmm-client-rocky-node[0-9][0-9]) stop_sandbox_node "$c" ;;
+      "$FAULT_PROFILE"|"$FAULT_PROFILE"-*) stop_sandbox_node "$c" ;;
     esac
   done
 }

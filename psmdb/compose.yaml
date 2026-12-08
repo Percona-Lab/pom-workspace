@@ -157,6 +157,36 @@ x-client-node-rocky: &client-node-rocky
   <<: *client-node
   image: openmanager/pmm-client-node-rocky:3
 
+# Fault nodes: the hosts above, each broken in one deliberate way, so every error
+# the Operations pages can report has a node that produces it on demand. Built by
+# ../om from fault/Dockerfile on top of the image the node would otherwise run;
+# OM_NODE_FAULT picks the fault and fault/apply-fault.sh applies it at every start.
+#
+#   node                  fault                                  expect
+#   faults-no-pypi        pip cannot reach an index              scan: environment_setup_failed (prepare-env, exit 1)
+#   faults-no-python      /usr/bin/python3 moved aside           scan: environment_setup_failed (prepare-env, exit 127)
+#   faults-crash          scan payload dies with a traceback     scan: scan_crashed
+#   faults-silent         scan payload exits 0, prints nothing   scan: no_output
+#   faults-hang           scan payload sleeps an hour            scan: timed_out after TASK_TIMEOUT
+#   faults-mongod-present a fake mongod on PATH                  install: pre_check "mongod is already installed"
+#   faults-low-disk       1 GiB tmpfs over /var/lib/mongo        install: pre_check "less than ... bytes free"
+#   faults-no-repo        repo.percona.com -> 127.0.0.1          install: configure_repository fails
+#   faults-port-busy      something listening on 27017           install: start_service or verify fails
+#   faults-db-auth        wrong password in /root/.mongodb_uri   scan: database_auth_failed (service row)
+#   faults-db-down        mongod frozen after registering        scan: database_unreachable (service row)
+#
+# The first five never complete a scan, so PMM also refuses to install onto them
+# ("no scan has reported its operating system"): that is the install side of a
+# scan failure. All but the two database nodes are Rocky client hosts, so the
+# install faults exercise om_bootstrap's dnf path.
+x-fault-client: &fault-client
+  <<: *client-node-rocky
+  image: openmanager/pmm-client-node-rocky-fault:3
+
+x-fault-db: &fault-db
+  <<: *node
+  image: openmanager/psmdb-node-fault:7.0
+
 # Per-topology environments live up here, not on the first member, so exactly one
 # member can carry RS_BOOTSTRAP without the others inheriting it through the
 # anchor. Two nodes racing rs.initiate() would be a genuine bug, not noise.
@@ -529,6 +559,139 @@ services:
     container_name: pmm-client-rocky-node03
     hostname: pmm-client-rocky-node03
 
+  # ── profile: faults ───────────────────────────────────────────────────────
+  # One node per fault; see x-fault-client above for what each is expected to
+  # produce. `./om start faults` brings up all of them, `./om start faults-crash`
+  # one. Lists below replace the anchor's rather than extending it, which is why
+  # low-disk repeats /run and no-repo repeats host.docker.internal.
+  faults-no-pypi:
+    <<: *fault-client
+    profiles: [faults, faults-no-pypi]
+    container_name: faults-no-pypi
+    hostname: faults-no-pypi
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: no-pypi
+
+  faults-no-python:
+    <<: *fault-client
+    profiles: [faults, faults-no-python]
+    container_name: faults-no-python
+    hostname: faults-no-python
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: no-python
+
+  faults-crash:
+    <<: *fault-client
+    profiles: [faults, faults-crash]
+    container_name: faults-crash
+    hostname: faults-crash
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: crash
+
+  faults-silent:
+    <<: *fault-client
+    profiles: [faults, faults-silent]
+    container_name: faults-silent
+    hostname: faults-silent
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: silent
+
+  faults-hang:
+    <<: *fault-client
+    profiles: [faults, faults-hang]
+    container_name: faults-hang
+    hostname: faults-hang
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: hang
+
+  faults-mongod-present:
+    <<: *fault-client
+    profiles: [faults, faults-mongod-present]
+    container_name: faults-mongod-present
+    hostname: faults-mongod-present
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: mongod-present
+
+  faults-low-disk:
+    <<: *fault-client
+    profiles: [faults, faults-low-disk]
+    container_name: faults-low-disk
+    hostname: faults-low-disk
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: low-disk
+    tmpfs:
+      - /run
+      - /run/lock
+      # Empty, so pre_check's "not empty" test passes and its free-space test is
+      # the one that fails: 1 GiB is under om_bootstrap's 5 GiB minimum.
+      - /var/lib/mongo:size=1g
+  faults-no-repo:
+    <<: *fault-client
+    profiles: [faults, faults-no-repo]
+    container_name: faults-no-repo
+    hostname: faults-no-repo
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: no-repo
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+      # Refused at once, so configure_repository fails fast instead of timing out.
+      # Both families: with only the IPv4 entry, DNS still answers the AAAA
+      # lookup and a host with IPv6 egress would reach the real repository.
+      - "repo.percona.com:127.0.0.1"
+      - "repo.percona.com:::1"
+  faults-port-busy:
+    <<: *fault-client
+    profiles: [faults, faults-port-busy]
+    container_name: faults-port-busy
+    hostname: faults-port-busy
+    environment:
+      <<: *client-node-env
+      OM_NODE_FAULT: port-busy
+
+  faults-db-auth:
+    <<: *fault-db
+    profiles: [faults, faults-db-auth]
+    container_name: faults-db-auth
+    hostname: faults-db-auth
+    volumes:
+      - *keyfile-mount
+      - *cgroup-mount
+      - *agent-state-mount
+      - faults-db-auth-data:/var/lib/mongo
+    environment:
+      <<: *node-env
+      MONGO_PORT: "27017"
+      PMM_CLUSTER: faults-db-auth
+      RS_BOOTSTRAP: "1"
+      PBM_ENABLED: "0"
+      OM_NODE_FAULT: db-auth
+
+  faults-db-down:
+    <<: *fault-db
+    profiles: [faults, faults-db-down]
+    container_name: faults-db-down
+    hostname: faults-db-down
+    volumes:
+      - *keyfile-mount
+      - *cgroup-mount
+      - *agent-state-mount
+      - faults-db-down-data:/var/lib/mongo
+    environment:
+      <<: *node-env
+      MONGO_PORT: "27017"
+      PMM_CLUSTER: faults-db-down
+      RS_BOOTSTRAP: "1"
+      PBM_ENABLED: "0"
+      OM_NODE_FAULT: db-down
+
 networks:
   # Created by pmm/docker-compose.dev.yml (./om start pmm). Joining it rather
   # than defining our own is what lets the nodes resolve `pmm-server` for both
@@ -557,3 +720,5 @@ volumes:
   sharded-cluster-shard01svr0-data:
   sharded-cluster-shard01svr1-data:
   sharded-cluster-shard01arb0-data:
+  faults-db-auth-data:
+  faults-db-down-data:
