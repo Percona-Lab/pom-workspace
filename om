@@ -53,7 +53,23 @@
 #                           leaves nothing cached that could make a later success
 #                           mean less than it looks. --images also drops the PMM
 #                           server image (several GB to pull again).
+#   ./om lease [sub]        who holds this host's stack: show [--check], take,
+#                           renew, release, steal --reason <why>, log [n];
+#                           [--for 4h] [--name <name>] [--purpose <text>]
 #   ./om doctor             check prerequisites only
+#
+# Run state is per host, not per checkout: the native processes' pids and logs, the
+# dev/release choice, the remembered cluster set and the lease live in $OM_STATE_DIR
+# (default ~/.local/state/om), so ./om from any checkout or worktree drives the same
+# stack. An older ./om kept them in .om/; the first run of this one moves them.
+#
+# One stack per host, one holder at a time. bootstrap, setup, env, start, restart,
+# reregister, build, `topology run` and `inventory run|sync|config <k> <v>` take a
+# free or expired lease for the caller; stop and reset run while it is free without
+# taking it. All of them renew the caller's own lease and refuse, with exit 3, while
+# someone else holds it. The caller is $OM_LEASE_HOLDER, else the Claude Code session
+# ($CLAUDE_CODE_SESSION_ID), else user:$USER; OM_LEASE_NAME or --name gives it a
+# readable name. A lease lasts 4h ($OM_LEASE_FOR) and an expired one is free.
 #
 # OM is split across both products. pmm-managed derives the topology document from
 # PMM's own inventory and VictoriaMetrics; SEP's om_inventory app probes every host
@@ -154,7 +170,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SEP_DIR="$ROOT/SEP"
 PMM_DIR="$ROOT/pmm"
 HARNESS_DIR="$ROOT/harness"
-STATE_DIR="$ROOT/.om"
+
+# Run state describes this host's one stack, not a checkout: the native processes'
+# pids and logs, the dev/release choice, the remembered cluster set and the lease.
+# Kept per host so ./om from any checkout or worktree drives the same stack. An
+# older ./om kept it in $ROOT/.om; migrate_legacy_state moves it on first run.
+LEGACY_STATE_DIR="$ROOT/.om"
+STATE_DIR="${OM_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/om}"
 
 # SEP's own settings.yaml deep-merged with this workspace's development overrides,
 # written to harness/ and handed to SEP as SETTINGS_FILE (PreEnvSettings reads it,
@@ -355,8 +377,8 @@ PSMDB_PROFILES=(standalone replicaset-single replicaset-cluster sharded-cluster)
 
 # Remembers which cluster profiles were up when `./om stop` last ran with no
 # arguments, so the matching bare `./om start` brings the same set back. Lives in
-# .om/ beside logs/ and pids/, which is already gitignored: it is state about this
-# machine, not about the workspace.
+# STATE_DIR beside logs/ and pids/: it is state about this machine, not about the
+# workspace.
 PSMDB_LAST_UP_FILE="$STATE_DIR/psmdb-last-up"
 PSMDB_IMAGE="openmanager/psmdb-node:7.0"
 PSMDB_NETWORK=pmm_default
@@ -2089,7 +2111,7 @@ reset_state() {
   info "state: run state and rendered settings"
   rm -rf "$PID_DIR" "$LOG_DIR" "$PSMDB_LAST_UP_FILE"
   rm -f "$SEP_SETTINGS" "$SEP_SETTINGS.tmp"
-  ok "removed .om/ run state; harness/sep-settings.yaml is re-rendered every run"
+  ok "removed run state in $STATE_DIR (the lease stays); harness/sep-settings.yaml is re-rendered every run"
 }
 
 reset_data() {
@@ -3748,12 +3770,384 @@ cmd_reregister() {
   dim "then ./om inventory sync, or every service maps as orphaned"
 }
 
+# ---------------------------------------------------------------------------
+# run state and the lease
+# ---------------------------------------------------------------------------
+
+# Moves an older ./om's $ROOT/.om run state into STATE_DIR, once. A pid file whose
+# process is gone is dropped; a live one moves, so a SEP the old ./om started is
+# stopped by this one instead of being orphaned on its port. Logs move by rename on
+# one filesystem, so a running process keeps writing to its file. Anything that
+# would overwrite newer state goes to .om/superseded-<ts>/ instead. Messages go to
+# stderr, because commands such as pmm-inventory print JSON on stdout.
+migrate_legacy_state() {
+  [[ -d "$LEGACY_STATE_DIR" ]] || return 0
+  [[ "$LEGACY_STATE_DIR" -ef "$STATE_DIR" ]] && return 0
+  local f found=0
+  for f in "$LEGACY_STATE_DIR"/pids/*.pid "$LEGACY_STATE_DIR"/logs/*.log \
+           "$LEGACY_STATE_DIR/stack" "$LEGACY_STATE_DIR/psmdb-last-up"; do
+    if [[ -e "$f" ]]; then found=1; break; fi
+  done
+  [[ "$found" == 1 ]] || return 0
+  mkdir -p "$STATE_DIR/pids" "$STATE_DIR/logs"
+  exec 8>"$STATE_DIR/.migrate.lock"
+  flock -x 8
+  migrate_legacy_files >&2
+  exec 8>&-
+}
+
+migrate_legacy_files() {
+  local stamp aside f p name dest same_fs=0 set_aside=0 moved=()
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  aside="$LEGACY_STATE_DIR/superseded-$stamp"
+  [[ "$(stat -c %d "$LEGACY_STATE_DIR")" == "$(stat -c %d "$STATE_DIR")" ]] && same_fs=1
+
+  for f in "$LEGACY_STATE_DIR"/pids/*.pid; do
+    [[ -e "$f" ]] || continue
+    name="$(basename "$f")"; dest="$STATE_DIR/pids/$name"
+    p="$(cat "$f" 2>/dev/null || true)"
+    if [[ -z "$p" ]] || ! kill -0 "$p" 2>/dev/null; then
+      rm -f "$f"
+    elif [[ -s "$dest" ]] && kill -0 "$(cat "$dest")" 2>/dev/null; then
+      mkdir -p "$aside/pids"; mv "$f" "$aside/pids/"; set_aside=1
+      warn "${name%.pid}: pid $p, started from $ROOT, is no longer tracked: pid $(cat "$dest") is"
+      dim "stop it by hand if it should not run: kill -TERM -- -$p"
+    else
+      mv -f "$f" "$dest"; moved+=("pids/$name")
+    fi
+  done
+
+  for f in "$LEGACY_STATE_DIR"/logs/*.log; do
+    [[ -e "$f" ]] || continue
+    name="$(basename "$f")"; dest="$STATE_DIR/logs/$name"
+    if [[ "$same_fs" == 1 && ! -e "$dest" ]]; then
+      mv "$f" "$dest"; moved+=("logs/$name")
+    else
+      mkdir -p "$aside/logs"; mv "$f" "$aside/logs/"; set_aside=1
+    fi
+  done
+
+  for name in stack psmdb-last-up; do
+    f="$LEGACY_STATE_DIR/$name"; dest="$STATE_DIR/$name"
+    [[ -e "$f" ]] || continue
+    if [[ ! -e "$dest" ]]; then
+      mv "$f" "$dest"; moved+=("$name")
+    elif cmp -s "$f" "$dest"; then
+      rm -f "$f"
+    else
+      mkdir -p "$aside"; mv "$f" "$aside/"; set_aside=1
+      warn "$name: $STATE_DIR already holds a different one; this checkout's is kept in $aside"
+    fi
+  done
+
+  rmdir "$LEGACY_STATE_DIR/pids" "$LEGACY_STATE_DIR/logs" 2>/dev/null || true
+  printf 'Run state moved to %s by ./om on %s.\nagent/ (./delegate runs) stays here.\n' \
+    "$STATE_DIR" "$(date -u +%FT%TZ)" > "$LEGACY_STATE_DIR/MOVED"
+  if [[ ${#moved[@]} -gt 0 ]]; then
+    info "run state moved from $LEGACY_STATE_DIR to $STATE_DIR"
+    dim "${moved[*]}"
+  fi
+  if [[ "$set_aside" == 1 ]]; then dim "set aside instead of moved: $aside"; fi
+  return 0
+}
+
+# One stack per host, one holder at a time. The record names who holds it, why, from
+# which checkout and pin, and until when; lease.log keeps every take, release and
+# steal. A lease past its expiry is free to take.
+LEASE_FILE="$STATE_DIR/lease"
+LEASE_LOG="$STATE_DIR/lease.log"
+LEASE_FOR="${OM_LEASE_FOR:-4h}"
+LEASE_REFUSED=3
+LEASE_USAGE='usage: ./om lease [show [--check] | take | renew | release | steal --reason <why> | log [n]]
+                  [--for 4h] [--name <name>] [--purpose <text>]'
+
+lease_me() {
+  if [[ -n "${OM_LEASE_HOLDER:-}" ]]; then echo "$OM_LEASE_HOLDER"
+  elif [[ -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then echo "claude:$CLAUDE_CODE_SESSION_ID"
+  else echo "user:${USER:-$(id -un)}"
+  fi
+}
+
+lease_my_name() {
+  if [[ -n "${OM_LEASE_NAME:-}" ]]; then echo "$OM_LEASE_NAME"
+  elif [[ -z "${OM_LEASE_HOLDER:-}" && -n "${CLAUDE_CODE_SESSION_ID:-}" ]]; then
+    echo "claude-${CLAUDE_CODE_SESSION_ID:0:8}"
+  else lease_me
+  fi
+}
+
+# Written by `./om pin use`, so a lease records which pin the stack serves.
+lease_pin() { if [[ -f "$STATE_DIR/pin" ]]; then head -n1 "$STATE_DIR/pin"; fi; }
+
+lease_seconds() { # 45s | 30m | 4h | 1d | 90 (minutes) -> seconds
+  [[ "$1" =~ ^([0-9]+)([smhd]?)$ ]] || die "not a duration: '$1' (e.g. 30m, 4h, 1d)"
+  local n=$(( 10#${BASH_REMATCH[1]} ))
+  case "${BASH_REMATCH[2]}" in
+    s) echo "$n" ;;
+    h) echo $(( n * 3600 )) ;;
+    d) echo $(( n * 86400 )) ;;
+    *) echo $(( n * 60 )) ;;
+  esac
+}
+
+span() { # seconds -> 1d2h | 2h13m | 13m | 40s
+  local s="${1#-}"
+  local d=$(( s / 86400 )) h=$(( s % 86400 / 3600 )) m=$(( s % 3600 / 60 ))
+  if (( d > 0 )); then echo "${d}d${h}h"
+  elif (( h > 0 )); then echo "${h}h${m}m"
+  elif (( m > 0 )); then echo "${m}m"
+  else echo "${s}s"
+  fi
+}
+
+lease_when() { date -d "@$1" '+%Y-%m-%d %H:%M %Z'; }
+
+# Reads the record into L_* and sets L_state: free, mine, expired or held (someone
+# else's, still running).
+lease_load() {
+  L_holder="" L_name="" L_purpose="" L_checkout="" L_pin="" L_since=0 L_expires=0 L_state=free
+  [[ -f "$LEASE_FILE" ]] || return 0
+  local k v
+  while IFS='=' read -r k v; do
+    case "$k" in
+      holder)   L_holder="$v" ;;
+      name)     L_name="$v" ;;
+      purpose)  L_purpose="$v" ;;
+      checkout) L_checkout="$v" ;;
+      pin)      L_pin="$v" ;;
+      since)    if [[ "$v" =~ ^[0-9]+$ ]]; then L_since="$v"; fi ;;
+      expires)  if [[ "$v" =~ ^[0-9]+$ ]]; then L_expires="$v"; fi ;;
+    esac
+  done < "$LEASE_FILE"
+  [[ -n "$L_holder" ]] || return 0
+  if [[ "$L_holder" == "$(lease_me)" ]]; then L_state=mine
+  elif (( L_expires <= $(date +%s) )); then L_state=expired
+  else L_state=held
+  fi
+  return 0
+}
+
+lease_write() { # holder name purpose since expires
+  local tmp="$LEASE_FILE.tmp.$$" v
+  for v in "holder=$1" "name=$2" "purpose=$3" "checkout=$ROOT" "pin=$(lease_pin)" \
+           "since=$4" "expires=$5"; do
+    printf '%s\n' "${v//[$'\n\r']/ }"
+  done > "$tmp"
+  mv -f "$tmp" "$LEASE_FILE"
+}
+
+lease_note() { # action detail
+  local line
+  line="$(date -u +%FT%TZ) $1 by $(lease_my_name) ($(lease_me)): $2"
+  printf '%s\n' "${line//[$'\n\r']/ }" >> "$LEASE_LOG"
+}
+
+# Serialises every read-decide-write of the record, so two sessions starting at once
+# cannot both see it free.
+lease_lock()   { mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lease.lock"; flock -x 9; }
+lease_unlock() { exec 9>&-; }
+
+lease_refuse() { # what was refused; expects lease_load to have run
+  {
+    err "$1: this host's stack is leased to ${L_name:-$L_holder} until $(lease_when "$L_expires") (in $(span $(( L_expires - $(date +%s) ))))"
+    dim "purpose: ${L_purpose:--}; checkout: ${L_checkout:--}"
+    dim "you are $(lease_my_name) ($(lease_me)). Wait for it, ask its holder, or take it over:"
+    dim "  ./om lease steal --reason \"<why>\""
+  } >&2
+}
+
+stack_running_summary() {
+  local parts=() c port n
+  for c in "$PMM_CONTAINER" "$EXTENSIONS_CONTAINER"; do
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null)" == true ]]; then parts+=("$c"); fi
+  done
+  for c in sep-backend sep-frontend; do
+    port=$SEP_BACKEND_PORT
+    [[ "$c" == sep-frontend ]] && port=$SEP_FRONTEND_PORT
+    if read_pid "$c" >/dev/null; then parts+=("$c")
+    elif port_busy "$port"; then parts+=("port $port taken by a process this ./om did not start")
+    fi
+  done
+  n="$(docker ps -q --filter label=com.docker.compose.project=psmdb-sandbox 2>/dev/null | wc -l || true)"
+  if (( n > 0 )); then parts+=("$n sandbox node(s)"); fi
+  if [[ ${#parts[@]} -eq 0 ]]; then echo "not running"; return 0; fi
+  local out="running: ${parts[0]}"
+  for c in "${parts[@]:1}"; do out+=", $c"; done
+  echo "$out"
+}
+
+# Run by main before a command that changes the stack. take: a free or expired lease
+# becomes the caller's. use: runs while the lease is free, without taking it. Both
+# renew the caller's own lease, and both refuse, exit 3, while someone else holds it.
+lease_guard() { # take|use, what
+  local mode="$1" what="$2" now secs prev
+  secs="$(lease_seconds "$LEASE_FOR")"
+  lease_lock
+  lease_load
+  now="$(date +%s)"
+  case "$L_state" in
+    held)
+      lease_unlock
+      lease_refuse "$what"
+      exit "$LEASE_REFUSED"
+      ;;
+    mine)
+      if (( L_expires < now + secs )); then
+        lease_write "$L_holder" "$L_name" "$L_purpose" "$L_since" $(( now + secs ))
+      fi
+      ;;
+    free|expired)
+      if [[ "$mode" == take ]]; then
+        prev="${L_name:-$L_holder}"
+        lease_write "$(lease_me)" "$(lease_my_name)" "$what" "$now" $(( now + secs ))
+        if [[ "$L_state" == expired ]]; then
+          lease_note take "after the expired lease of $prev, for: $what"
+        else
+          lease_note take "for: $what"
+        fi
+        dim "lease: this host's stack is held by $(lease_my_name) until $(lease_when $(( now + secs ))); ./om lease release frees it" >&2
+      fi
+      ;;
+  esac
+  lease_unlock
+}
+
+# Which commands change the stack. inventory config's value is left out of the
+# record, since a setting can be a secret.
+lease_check_command() { # cmd args...
+  local cmd="${1:-}"; shift || true
+  local what="./om $cmd${*:+ $*}"
+  case "$cmd" in
+    bootstrap|setup|env|start|restart|reregister|build) lease_guard take "$what" ;;
+    stop|reset) lease_guard use "$what" ;;
+    topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
+    inventory)
+      case "${1:-}" in
+        run|sync) lease_guard take "$what" ;;
+        config) if [[ $# -ge 3 ]]; then lease_guard take "./om inventory config ${2}"; fi ;;
+      esac
+      ;;
+  esac
+  return 0
+}
+
+lease_show() { # 1 -> exit 3 when someone else holds the lease
+  local now
+  lease_load
+  now="$(date +%s)"
+  info "Lease on this host's stack ($STATE_DIR)"
+  if [[ "$L_state" == free ]]; then
+    ok "free"
+  else
+    dim "holder   ${L_name:-?} ($L_holder)"
+    dim "purpose  ${L_purpose:--}"
+    dim "checkout ${L_checkout:--}"
+    if [[ -n "$L_pin" ]]; then dim "pin      $L_pin"; fi
+    dim "since    $(lease_when "$L_since")"
+    if (( L_expires > now )); then
+      dim "expires  $(lease_when "$L_expires") (in $(span $(( L_expires - now ))))"
+    else
+      dim "expires  $(lease_when "$L_expires") (expired $(span $(( now - L_expires ))) ago, free to take)"
+    fi
+    case "$L_state" in
+      mine) ok "yours" ;;
+      held) warn "held by someone else: commands that change the stack refuse (exit 3)" ;;
+    esac
+  fi
+  dim "you      $(lease_my_name) ($(lease_me))"
+  dim "stack    $(stack_running_summary)"
+  if [[ "${1:-0}" == 1 && "$L_state" == held ]]; then exit "$LEASE_REFUSED"; fi
+  return 0
+}
+
+cmd_lease() {
+  local sub="${1:-show}"; shift || true
+  local for_="$LEASE_FOR" name name_given=0 purpose="" reason="" check=0 lines=20 now secs prev prev_state
+  name="$(lease_my_name)"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --for)     for_="${2:?--for needs a duration}"; shift 2 ;;
+      --name)    name="${2:?--name needs a value}"; OM_LEASE_NAME="$name"; name_given=1; shift 2 ;;
+      --purpose) purpose="${2:?--purpose needs a value}"; shift 2 ;;
+      --reason)  reason="${2:?--reason needs a value}"; shift 2 ;;
+      --check)   check=1; shift ;;
+      [0-9]*)    lines="$1"; shift ;;
+      *) die "$LEASE_USAGE" ;;
+    esac
+  done
+  secs="$(lease_seconds "$for_")"
+  now="$(date +%s)"
+
+  case "$sub" in
+    show) lease_show "$check" ;;
+    take)
+      lease_lock; lease_load
+      if [[ "$L_state" == held ]]; then lease_unlock; lease_refuse "./om lease take"; exit "$LEASE_REFUSED"; fi
+      prev="${L_name:-$L_holder}"
+      if [[ "$L_state" == mine ]]; then
+        if [[ "$name_given" == 0 ]]; then name="${L_name:-$name}"; OM_LEASE_NAME="$name"; fi
+        lease_write "$L_holder" "$name" "${purpose:-$L_purpose}" "$L_since" $(( now + secs ))
+        lease_note renew "until $(lease_when $(( now + secs )))"
+      else
+        lease_write "$(lease_me)" "$name" "${purpose:-taken by hand}" "$now" $(( now + secs ))
+        if [[ "$L_state" == expired ]]; then
+          lease_note take "after the expired lease of $prev, for: ${purpose:-taken by hand}"
+        else
+          lease_note take "for: ${purpose:-taken by hand}"
+        fi
+      fi
+      lease_unlock
+      ok "lease held by $name until $(lease_when $(( now + secs )))"
+      ;;
+    renew)
+      lease_lock; lease_load
+      if [[ "$L_state" != mine ]]; then
+        lease_unlock; die "no lease of yours to renew ($(lease_me)); ./om lease shows who holds it"
+      fi
+      lease_write "$L_holder" "$L_name" "$L_purpose" "$L_since" $(( now + secs ))
+      lease_note renew "until $(lease_when $(( now + secs )))"
+      lease_unlock
+      ok "lease renewed until $(lease_when $(( now + secs )))"
+      ;;
+    release)
+      lease_lock; lease_load
+      case "$L_state" in
+        free) lease_unlock; dim "no lease to release"; return 0 ;;
+        held) lease_unlock; lease_refuse "./om lease release"; exit "$LEASE_REFUSED" ;;
+        expired) lease_note release "cleared the expired lease of ${L_name:-$L_holder}" ;;
+        mine) lease_note release "released" ;;
+      esac
+      rm -f "$LEASE_FILE"
+      lease_unlock
+      ok "lease released; this host's stack is free"
+      ;;
+    steal)
+      [[ -n "$reason" ]] || die "./om lease steal needs --reason \"<why>\"; it goes into ./om lease log"
+      lease_lock; lease_load
+      prev="${L_name:-$L_holder}" prev_state="$L_state"
+      lease_write "$(lease_me)" "$name" "${purpose:-$reason}" "$now" $(( now + secs ))
+      lease_note steal "from ${prev:-nobody} ($prev_state): $reason"
+      lease_unlock
+      if [[ "$prev_state" == held ]]; then warn "took the lease over from $prev"; fi
+      ok "lease held by $name until $(lease_when $(( now + secs )))"
+      ;;
+    log)
+      if [[ -f "$LEASE_LOG" ]]; then tail -n "$lines" "$LEASE_LOG"
+      else dim "no lease has been taken on this host yet"
+      fi
+      ;;
+    *) die "$LEASE_USAGE" ;;
+  esac
+}
+
 # Prints the header comment block as the help text: from the first line of the
 # block to the blank line that ends it, so it stays right as the block grows.
 usage() { sed -n '3,/^$/p' "${BASH_SOURCE[0]}" | sed "s/^# \{0,1\}//"; }
 
 main() {
   local cmd="${1:-}"; shift || true
+  migrate_legacy_state
+  lease_check_command "$cmd" "$@"
   # Before anything, so every command works from one rendered file. Cheap, and it
   # has to happen here rather than in start_sep_backend: migrations, the beat
   # bootstrap and the inventory sync all build settings in their own processes.
@@ -3777,6 +4171,7 @@ main() {
     hosts)   cmd_hosts "$@" ;;
     pmm-inventory) cmd_pmm_inventory "$@" ;;
     reset)   cmd_reset "$@" ;;
+    lease)   cmd_lease "$@" ;;
     doctor)  cmd_doctor ;;
     ""|-h|--help|help) usage ;;
     *) err "unknown command '$cmd'"; echo; usage; exit 1 ;;

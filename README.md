@@ -45,6 +45,7 @@ Then, day to day:
 | `./om build pmm` / `./om build ui` | compile your Go or UI changes into the running server |
 | `./om logs <comp> [-f]` | logs |
 | `./om inventory` | what OM has discovered about the estate (§7) |
+| `./om lease` | who holds this host's stack (§5.1) |
 | `./om doctor` | prerequisites and common misconfigurations |
 
 Start only the topology the work needs - a sharded cluster costs real memory, and four of
@@ -331,6 +332,31 @@ Name components to start a subset: `./om start pmm`, `./om start sep`, and so on
 Note that `./om start pmm` runs the **image's** Go binaries; it deploys your working
 tree's UI automatically but not your backend changes. See §8.
 
+### 5.1 One stack per host: the lease
+
+A host runs one stack, and its run state (pids, logs, the dev/release choice, the lease)
+lives in `~/.local/state/om` (`$OM_STATE_DIR`), not in the checkout. `./om` from any
+checkout or worktree therefore drives the same stack. An older `./om` kept that state in
+`.om/`; the first run of a newer one moves it.
+
+Commands that change the stack (`bootstrap`, `setup`, `env`, `start`, `restart`,
+`reregister`, `build`, `topology run`, `inventory run|sync|config`) take a free lease for
+whoever runs them; `stop` and `reset` run while it is free without taking it. While
+someone else holds it, all of them refuse with exit code 3 and say who holds it, why, and
+until when. A lease lasts 4 hours, renews as its holder keeps working, and is free once it
+expires.
+
+```bash
+./om lease                                  # who holds it, and what is running
+./om lease take --for 2h --purpose "PMM-15383 restore test"
+./om lease release                          # done with the stack
+./om lease steal --reason "holder gone"     # logged in ./om lease log
+```
+
+The holder is `$OM_LEASE_HOLDER` if set, else the Claude Code session
+(`$CLAUDE_CODE_SESSION_ID`), else `user:$USER`. `OM_LEASE_NAME` or `--name` gives it a
+readable name.
+
 ---
 
 ## 6. Start PSMDB clusters
@@ -613,7 +639,8 @@ routes are still absent, the checked-out PMM branch does not carry them.
 **`network pmm_default missing`** when starting a cluster — run `./om start pmm` first.
 
 **`port 8000 is already in use by something om did not start`** — a previous backend
-survived. `./om` tracks PIDs in `.om/pids/`; if that is stale, find and kill it yourself.
+survived. `./om` tracks PIDs in `~/.local/state/om/pids/` (`$OM_STATE_DIR`); if that is
+stale, find and kill it yourself.
 
 **A task sits at "running" with no output** — the executor's client GC destroyed the
 allocation because the disk crossed its 80% threshold, taking the logs with it.
@@ -646,7 +673,7 @@ Compose interpolates the published port when the container is **created**, so ed
 `PMM_PORT_HTTPS` and restarting changes nothing. Recreate it with `./om stop pmm && ./om
 start pmm`.
 
-Logs for every native component live in `.om/logs/`; `./om logs <comp> [-f]` is the
+Logs for every native component live in `~/.local/state/om/logs/`; `./om logs <comp> [-f]` is the
 shortcut.
 
 ---

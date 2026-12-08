@@ -32,7 +32,7 @@ images install, so expect 20 to 30 minutes. With everything cached, a run took
 (`admin`/`admin`). The side-car's API is on `127.0.0.1:8000`, which is what
 `./om inventory` and `./om sep-api` use.
 
-`./om` remembers the choice in `.om/stack`, so `start`, `stop`, `status`, `logs`,
+`./om` remembers the choice in `~/.local/state/om/stack`, so `start`, `stop`, `status`, `logs`,
 `reset` and `bootstrap` drive this stack from then on. `./om build`, `env` and
 `setup` belong to the dev stack and say so.
 
