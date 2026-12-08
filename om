@@ -62,6 +62,9 @@
 #                           | --until YYYY-MM-DD], delete <host> --confirm <hostname>.
 #                           Needs CHAOS_API_URL and CHAOS_API_TOKEN; create needs
 #                           CHAOS_ENGINEER. Every VM it creates has a deletion date.
+#                           ssh <host> [cmd], deploy <host> <pin> [--clusters "..."]:
+#                           puts a pom-workspace branch on the VM, preparing a new one
+#                           and bootstrapping it, or switching a running one with no reset.
 #   ./om doctor             check prerequisites only
 #
 # Run state is per host, not per checkout: the native processes' pids and logs, the
@@ -4203,7 +4206,9 @@ CHAOS_USAGE='usage: ./om chaos list [--json]
        ./om chaos create <hostname> [--pin <pin>] [--purpose <text>] [--days 14]
                          [--os "Ubuntu 24.04"] [--vcpu 16] [--memory 32] [--disk 100] [--no-wait]
        ./om chaos extend <host> [--days 14 | --until YYYY-MM-DD]
-       ./om chaos delete <host> --confirm <hostname>'
+       ./om chaos delete <host> --confirm <hostname>
+       ./om chaos ssh <host> [command...]
+       ./om chaos deploy <host> <pin> [--clusters "<component>..."]'
 CHAOS_DAYS_DEFAULT=14
 CHAOS_POLL="${OM_CHAOS_POLL:-15}"
 
@@ -4390,6 +4395,259 @@ chaos_delete() { # host --confirm hostname
   ok "$CHAOS_HOSTNAME (CHAOS VM $CHAOS_ID) is being deleted"
 }
 
+# SSH to a CHAOS VM as $CHAOS_SSH_USER, else $CHAOS_ENGINEER (the user CHAOS installed keys
+# for). Host keys are filed in this host's own file under the VM's CHAOS id, not its
+# address: CHAOS hands addresses out by DHCP, so one address can be another VM a week later,
+# while a VM keeps its id. A new VM's key is accepted on first contact.
+# curve25519-sha256: over the VPN's 1420-byte MTU the default post-quantum key exchange
+# loses its large packets and stalls right after the banner.
+chaos_ssh_args() { # id ip -> CHAOS_SSH_OPTS, CHAOS_SSH_DEST
+  local user="${CHAOS_SSH_USER:-${CHAOS_ENGINEER:-}}"
+  [[ -n "$user" ]] || die "set CHAOS_SSH_USER or CHAOS_ENGINEER (the user to log in as)"
+  [[ "$2" != - ]] || die "CHAOS VM $1 has no address; is it running? (./om chaos show $1)"
+  mkdir -p "$STATE_DIR"
+  CHAOS_SSH_OPTS=(-o KexAlgorithms=curve25519-sha256 -o HostKeyAlias="chaos-$1"
+                  -o UserKnownHostsFile="$STATE_DIR/chaos-known_hosts"
+                  -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30)
+  CHAOS_SSH_DEST="$user@$2"
+}
+
+chaos_ssh() { # host [command...]
+  [[ -n "${1:-}" ]] || die "$CHAOS_USAGE"
+  chaos_resolve "$1"; shift
+  chaos_ssh_args "$CHAOS_ID" "$CHAOS_IP"
+  exec ssh "${CHAOS_SSH_OPTS[@]}" "$CHAOS_SSH_DEST" "$@"
+}
+
+# What a CHAOS VM needs before ./om can run on it, installed only where missing, so it
+# costs seconds on a host that has it all. Ubuntu with passwordless sudo, as CHAOS makes
+# them. Runs in its own SSH session before the deploy: a docker group membership added
+# here only applies to sessions that start after it.
+IFS= read -r -d '' CHAOS_PREP_SCRIPT <<'PREP' || true
+set -eEuo pipefail
+trap 'echo "PREP_FAILED at line $LINENO: $BASH_COMMAND"' ERR
+export DEBIAN_FRONTEND=noninteractive
+step() { echo "== $(date -u +%T) $*"; }
+root() { sudo -n "$@" || { echo "PREP_FAILED: '$*' needs passwordless sudo"; exit 1; }; }
+. /etc/os-release
+[[ "$ID" == ubuntu ]] || { echo "PREP_FAILED: ./om chaos deploy prepares Ubuntu hosts only, this is $ID"; exit 1; }
+
+missing=()
+for p in ca-certificates curl gnupg make build-essential jq git \
+         libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0; do
+  dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
+done
+if (( ${#missing[@]} )); then
+  step "apt: ${missing[*]}"
+  root apt-get update -q
+  root apt-get install -yq "${missing[@]}"
+fi
+
+if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+  step "Docker CE and the compose plugin"
+  root install -m 0755 -d /etc/apt/keyrings
+  curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+    | root gpg --batch --yes --dearmor -o /etc/apt/keyrings/docker.gpg
+  root chmod a+r /etc/apt/keyrings/docker.gpg
+  echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu $VERSION_CODENAME stable" \
+    | root tee /etc/apt/sources.list.d/docker.list >/dev/null
+  root apt-get update -q
+  root apt-get install -yq docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+fi
+id -nG "$USER" | tr ' ' '\n' | grep -qx docker || { step "add $USER to the docker group"; root usermod -aG docker "$USER"; }
+
+if (( $(sysctl -n fs.inotify.max_user_instances) < 1024 )); then
+  step "inotify limits"
+  printf 'fs.inotify.max_user_instances = 1024\nfs.inotify.max_user_watches = 524288\n' \
+    | root tee /etc/sysctl.d/99-inotify.conf >/dev/null
+  root sysctl --system >/dev/null
+fi
+
+if ! node -v 2>/dev/null | grep -q '^v2[2-9]\.'; then
+  step "Node.js 22"
+  curl -fsSL https://deb.nodesource.com/setup_22.x | root -E bash - >/dev/null
+  root apt-get install -yq nodejs
+fi
+command -v pnpm >/dev/null 2>&1 || { step "corepack shims (pnpm)"; root corepack enable; }
+
+[[ -x ~/.local/bin/uv ]] || { step "uv"; curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null; }
+~/.local/bin/uv python find 3.14 >/dev/null 2>&1 || { step "Python 3.14"; ~/.local/bin/uv python install 3.14; }
+
+git config --global --get url.https://github.com/.insteadOf >/dev/null \
+  || git config --global url.https://github.com/.insteadOf git@github.com:
+[[ -d ~/pom-workspace/.git ]] \
+  || { step "clone pom-workspace"; git clone -q https://github.com/Percona-Lab/pom-workspace ~/pom-workspace; }
+echo "PREP_DONE $(date -u +%T)"
+PREP
+
+# Switches the host's workspace to a pin with no reset, or bootstraps it if the host has
+# no PMM yet. Runs detached on the host, so a dropped SSH session does not stop it
+# halfway; its log ends with DEPLOY_DONE, DEPLOY_FAILED or DEPLOY_REFUSED.
+IFS= read -r -d '' CHAOS_DEPLOY_SCRIPT <<'DEPLOY' || true
+set -eEuo pipefail
+trap 'echo "DEPLOY_FAILED at line $LINENO: $BASH_COMMAND"' ERR
+echo $$ > "$PIDFILE"
+export OM_YES=1 OM_LEASE_HOLDER="$HOLDER" OM_LEASE_NAME="chaos deploy $PIN" COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+step() { echo "== $(date -u +%T) $*"; }
+cd ~/pom-workspace
+has_lease() { grep -q '^cmd_lease()' om; }
+fresh=1; docker container inspect pmm-server >/dev/null 2>&1 && fresh=0
+echo "workspace was $(git log -1 --format='%h %s'), $([[ $fresh == 1 ]] && echo 'no PMM yet: bootstrap' || echo 'PMM running: switch')"
+
+# Before anything changes, so a stack someone else is testing on is left alone.
+if [[ $fresh == 0 ]] && has_lease; then
+  rc=0; ./om lease take --for 2h --purpose "chaos deploy $PIN" </dev/null || rc=$?
+  if (( rc == 3 )); then echo "DEPLOY_REFUSED: another session holds this host's stack"; exit 3; fi
+  (( rc == 0 )) || { echo "DEPLOY_FAILED: ./om lease take exited $rc"; exit 1; }
+fi
+dirty="$(git status --porcelain --untracked-files=no --ignore-submodules=all)"
+for sub in pmm SEP; do
+  if [[ -e "$sub/.git" ]]; then
+    d="$(git -C "$sub" status --porcelain --untracked-files=no | sed "s|^...|&$sub/|")"
+    if [[ -n "$d" ]]; then dirty+="${dirty:+$'\n'}$d"; fi
+  fi
+done
+[[ -z "$dirty" ]] || { printf '%s\n' "$dirty"; echo "DEPLOY_FAILED: tracked files above are modified on the host; commit or revert them first"; exit 1; }
+
+backup=~/env-backup-$TS
+mkdir -p "$backup"
+find . -path ./.git -prune -o -path '*/node_modules' -prune -o \( -name .env -o -name '*.env' \) -type f -print \
+  | while read -r f; do cp "$f" "$backup/$(echo "${f#./}" | tr / _)"; done
+[[ ! -d "${OM_STATE_DIR:-$HOME/.local/state/om}" ]] || cp -r "${OM_STATE_DIR:-$HOME/.local/state/om}" "$backup/om-host-state"
+[[ ! -d .om ]] || cp -r .om "$backup/om-state"
+echo "dotenv files and run state copied to $backup"
+
+step "check out $PIN"
+git fetch -q origin "$PIN"
+git checkout -q -B "$PIN" FETCH_HEAD
+git submodule sync -q
+git submodule update --init -q
+echo "workspace $(git log -1 --format='%h %s')"
+echo "pmm       $(git -C pmm log -1 --format='%h %s')"
+echo "SEP       $(git -C SEP log -1 --format='%h %s')"
+pnpm_pin="$(sed -n 's/^PNPM_PIN="\(.*\)"$/\1/p' om | head -1)"
+[[ -z "$pnpm_pin" ]] || corepack prepare "pnpm@$pnpm_pin" --activate >/dev/null
+py="$(~/.local/bin/uv python find 3.14 2>/dev/null || true)"
+[[ -z "$py" ]] || export PYTHON="$py"
+
+# A native Celery worker forks one child per core, about 8G on these hosts.
+cap_celery() {
+  [[ -f SEP/.env ]] || return 0
+  grep -q '^CELERY__WORKER_CONCURRENCY=' SEP/.env || echo CELERY__WORKER_CONCURRENCY=4 >> SEP/.env
+}
+if [[ $fresh == 1 ]]; then
+  step "./om bootstrap --dev"
+  ./om bootstrap --dev </dev/null
+  cap_celery
+  ./om restart sep-backend </dev/null
+else
+  step "./om start pmm"
+  ./om start pmm </dev/null
+  cap_celery
+  step "./om restart sep-backend"
+  ./om restart sep-backend </dev/null
+fi
+if [[ -n "$CLUSTERS" ]]; then
+  step "./om start $CLUSTERS"
+  # shellcheck disable=SC2086
+  ./om start $CLUSTERS </dev/null
+fi
+
+step "Operations on (a new PMM starts with it off)"
+docker exec pmm-server curl -sf -X PUT -H 'Content-Type: application/json' -d '{"enable_om": true}' \
+  127.0.0.1:7772/v1/server/settings </dev/null >/dev/null
+./om inventory sync </dev/null || echo "inventory sync exited $? (the sync that turning Operations on starts may still be running)"
+
+step "check"
+health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}no healthcheck{{end}}' pmm-server || echo missing)"
+om_on="$(docker exec pmm-server curl -sf 127.0.0.1:7772/v1/server/settings </dev/null | jq -r '.settings.om_enabled // false' || true)"
+sep="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8000/ || true)"
+./om status </dev/null || true
+echo "pmm-server $health, Operations enabled: $om_on, SEP backend HTTP $sep"
+problems=()
+[[ "$health" == healthy ]] || problems+=("pmm-server is $health")
+[[ "$om_on" == true ]] || problems+=("Operations is off")
+[[ "$sep" =~ ^[234] ]] || problems+=("the SEP backend does not answer on :8000")
+if (( ${#problems[@]} )); then
+  echo "DEPLOY_FAILED: ${problems[*]}; the lease stays held until it expires or ./om lease release"
+  exit 1
+fi
+if has_lease; then ./om lease release </dev/null; fi
+echo "DEPLOY_DONE $(date -u +%T) workspace $(git rev-parse --short=10 HEAD) pmm $(git -C pmm rev-parse --short=10 HEAD) SEP $(git -C SEP rev-parse --short=10 HEAD)"
+DEPLOY
+
+chaos_deploy() { # host pin [--clusters "..."]
+  local host="${1:-}" pin="${2:-}"
+  shift 2 2>/dev/null || die "$CHAOS_USAGE"
+  [[ -n "$host" && "$host" != -* && -n "$pin" && "$pin" != -* ]] || die "$CHAOS_USAGE"
+  local clusters="" ts dir i rpid last rc
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --clusters) clusters="${2?--clusters needs a list}"; shift 2 ;;
+      *) die "$CHAOS_USAGE" ;;
+    esac
+  done
+  [[ "$pin" =~ ^[A-Za-z0-9._/-]+$ ]] || die "the pin is a pom-workspace branch name, such as main or pin/<name>"
+  [[ "$clusters" =~ ^[a-z0-9\ -]*$ ]] || die "--clusters takes ./om component names, such as \"replicaset-single pmm-client\""
+  chaos_resolve "$host"
+  chaos_ssh_args "$CHAOS_ID" "$CHAOS_IP"
+  local -a ssh=(ssh "${CHAOS_SSH_OPTS[@]}" -o BatchMode=yes "$CHAOS_SSH_DEST")
+  info "CHAOS: deploying pom-workspace $pin on $CHAOS_HOSTNAME ($CHAOS_IP)"
+  for (( i = 0; i < 18; i++ )); do "${ssh[@]}" true 2>/dev/null && break; sleep 10; done
+  "${ssh[@]}" true || die "no SSH to $CHAOS_HOSTNAME as ${CHAOS_SSH_DEST%@*}"
+
+  ts="$(date -u +%Y%m%d-%H%M%S)"; dir=".om-chaos"
+  info "1/2  host prerequisites"
+  printf '%s\n' "$CHAOS_PREP_SCRIPT" | "${ssh[@]}" "mkdir -p $dir && cat > $dir/prep-$ts.sh" \
+    || die "could not copy the prep script to $CHAOS_HOSTNAME"
+  "${ssh[@]}" "bash $dir/prep-$ts.sh < /dev/null 2>&1 | tee $dir/prep-$ts.log" | sed 's/^/    /' || true
+  "${ssh[@]}" "tail -n 1 $dir/prep-$ts.log" 2>/dev/null | grep -q '^PREP_DONE' \
+    || die "preparing $CHAOS_HOSTNAME failed; log on the host: ~/$dir/prep-$ts.log"
+
+  # MinIO no longer publishes its images (Docker Hub and quay.io answer "denied"), and the
+  # PSMDB clusters use them as PBM's storage. Until compose moves to an S3 store that can
+  # be pulled, copy them from this host's Docker to a VM that lacks them.
+  local img
+  for img in minio/minio:latest minio/mc:latest; do
+    if "${ssh[@]}" "docker image inspect $img" >/dev/null 2>&1; then continue; fi
+    if docker image inspect "$img" >/dev/null 2>&1; then
+      dim "copying $img ($(docker image inspect -f '{{.Id}} {{.Created}}' "$img" | cut -c8-19,72-82)) to $CHAOS_HOSTNAME: it can no longer be pulled"
+      docker save "$img" | gzip -1 | "${ssh[@]}" "gunzip | docker load" >/dev/null \
+        || die "could not copy $img to $CHAOS_HOSTNAME"
+    else
+      warn "$img is on neither $CHAOS_HOSTNAME nor this host and can no longer be pulled: PSMDB clusters will not start there"
+    fi
+  done
+
+  info "2/2  deploy (detached on the host; this follows its log)"
+  { printf 'PIN=%q\nCLUSTERS=%q\nHOLDER=%q\nTS=%q\nPIDFILE=%q\n' \
+      "$pin" "$clusters" "deploy:$(lease_me)" "$ts" "$dir/deploy-$ts.pid"
+    printf '%s\n' "$CHAOS_DEPLOY_SCRIPT"; } | "${ssh[@]}" "cat > $dir/deploy-$ts.sh" \
+    || die "could not copy the deploy script to $CHAOS_HOSTNAME"
+  "${ssh[@]}" "setsid nohup bash $dir/deploy-$ts.sh > $dir/deploy-$ts.log 2>&1 < /dev/null &" \
+    || die "could not start the deploy on $CHAOS_HOSTNAME"
+  for (( i = 0; i < 30; i++ )); do
+    rpid="$("${ssh[@]}" "cat $dir/deploy-$ts.pid 2>/dev/null" || true)"
+    [[ -n "$rpid" ]] && break; sleep 1
+  done
+  [[ "$rpid" =~ ^[0-9]+$ ]] || die "the deploy did not start; log on the host: ~/$dir/deploy-$ts.log"
+  rc=0; "${ssh[@]}" "tail -n +1 --pid=$rpid -f $dir/deploy-$ts.log" | sed 's/^/    /' || rc=$?
+  last="$("${ssh[@]}" "tail -n 1 $dir/deploy-$ts.log" || true)"
+  case "$last" in
+    DEPLOY_DONE*) ok "$CHAOS_HOSTNAME: ${last#DEPLOY_DONE }" ;;
+    DEPLOY_REFUSED*) err "${last#DEPLOY_REFUSED: } on $CHAOS_HOSTNAME; ./om chaos ssh $CHAOS_HOSTNAME 'cd pom-workspace && ./om lease'"; exit "$LEASE_REFUSED" ;;
+    *)
+      if "${ssh[@]}" "kill -0 $rpid" 2>/dev/null; then
+        warn "lost the log stream (ssh exited $rc), but the deploy is still running on the host"
+        dim "follow it: ./om chaos ssh $CHAOS_HOSTNAME tail -f $dir/deploy-$ts.log"
+      else
+        err "the deploy failed: $last"
+        dim "log on the host: ~/$dir/deploy-$ts.log"
+      fi
+      exit 1 ;;
+  esac
+}
+
 cmd_chaos() {
   local sub="${1:-list}"; shift || true
   chaos_env
@@ -4399,6 +4657,8 @@ cmd_chaos() {
     create) chaos_create "$@" ;;
     extend) chaos_extend "$@" ;;
     delete) chaos_delete "$@" ;;
+    ssh)    chaos_ssh "$@" ;;
+    deploy) chaos_deploy "$@" ;;
     *) die "$CHAOS_USAGE" ;;
   esac
 }

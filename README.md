@@ -611,6 +611,35 @@ the VM once that date passes: extend one you still need before then. `delete` as
 the hostname a second time because it cannot be undone. Neither `list` nor `show` prints a
 VM's cloud-init `user_data`, which can carry secrets.
 
+`deploy` puts a pom-workspace branch on a VM and starts the dev stack there, in
+`~/pom-workspace`, as `$CHAOS_SSH_USER` (default `$CHAOS_ENGINEER`):
+
+```bash
+./om chaos deploy om-qa-1 main --clusters "replicaset-single pmm-client"
+./om chaos deploy om-qa-1 pin/PMM-16042     # later: switch it to another pin
+./om chaos ssh om-qa-1                      # a shell there; ./om chaos ssh om-qa-1 <command> runs one
+```
+
+On a new VM it installs what is missing (Docker, Node.js, uv and Python 3.14, the inotify
+limits; Ubuntu with passwordless sudo, as CHAOS makes them), clones the workspace and runs
+`./om bootstrap --dev`, about 20 minutes. On a VM that already runs PMM it switches with no
+reset: it takes the VM's lease first and stops with exit code 3 if someone else holds it,
+refuses if tracked files are modified there, copies the dotenv files and run state to
+`~/env-backup-<time>`, checks out the branch and its submodules, and restarts PMM and the
+SEP backend. Either way it turns Operations on, checks that pmm-server is healthy and the
+SEP backend answers, and releases the lease. The work runs detached on the VM, so a dropped
+connection does not stop it halfway; its log is `~/.om-chaos/deploy-<time>.log`. A switch
+does not rebuild SEP's venv or the frontend's packages: when a branch changes those, run
+`./om setup` there.
+
+MinIO no longer publishes its images, and the PSMDB clusters use them for PBM's storage.
+Until the sandbox moves to another S3 store, `deploy` copies `minio/minio:latest` and
+`minio/mc:latest` from this machine's Docker to a VM that lacks them, and prints which
+image it copied.
+
+SSH host keys are kept in `~/.local/state/om/chaos-known_hosts` under each VM's CHAOS id,
+since CHAOS reuses addresses.
+
 ## 9. Ports
 
 ```bash
