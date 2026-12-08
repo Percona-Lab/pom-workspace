@@ -90,9 +90,9 @@ PMM_PUBLIC_ADDRESS=pmm-server
 # running natively on the host (./om start sep-backend).
 PMM_EXTENSIONS_URL=http://host.docker.internal:8000
 
-# Where PMM's own nginx sends /sep/, and the only per-deployment input the shipped
+# Where PMM's own nginx sends /extensions/, and the only per-deployment input the shipped
 # reverse proxy takes: the entrypoint interpolates it into the `location /extensions/` block
-# it renders from build/ansible/roles/nginx/files/sep/extensions.conf.template. The shipped
+# it renders from build/ansible/roles/nginx/files/extensions/extensions.conf.template. The shipped
 # topology points it at the side-car container (sep-sidecar:9000 in
 # harness/full-stack/compose.yaml); here SEP runs natively on the host instead, which
 # is exactly the difference this variable exists to express.
@@ -100,6 +100,10 @@ PMM_EXTENSIONS_URL=http://host.docker.internal:8000
 # Separate from PMM_EXTENSIONS_URL above on purpose, and not derivable from it: this one
 # serves the browser and takes a bare host:port, while PMM_EXTENSIONS_URL is pmm-managed's
 # own direct call and takes a URL. The shipped stack sets both, to the same backend.
+#
+# nginx resolves this name through Docker's DNS, which cannot see the extra_hosts entry,
+# so ./om hands pmm-server the bridge gateway's IP in place of host.docker.internal (see
+# pmm_extensions_address in om). Any other host here reaches the container as written.
 PMM_EXTENSIONS_ADDRESS=host.docker.internal:8000
 
 # Bearer token pmm-managed sends to SEP. Nothing on the SEP side pins its value, so

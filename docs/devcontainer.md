@@ -64,9 +64,10 @@ twice over:
   *host*, so they would point at nothing, or at the wrong copy. With an inner
   daemon they resolve inside the container, which is what `./om` assumes.
 
-One happy side effect: the override's `host.docker.internal:host-gateway`, which
-lets PMM's nginx reach a natively-running SEP backend, now resolves to the dev
-container - exactly where `./om start sep-backend` puts it.
+One happy side effect: the override's `host.docker.internal:host-gateway`, and
+the bridge gateway IP that `./om` hands PMM's nginx in its place, both point at
+the dev container - exactly where `./om start sep-backend` puts the natively-run
+SEP backend.
 
 ## First run
 

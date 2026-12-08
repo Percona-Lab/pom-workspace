@@ -1340,11 +1340,48 @@ ensure_pmm_managed() {
   fi
 }
 
+# PMM_EXTENSIONS_ADDRESS as PMM's nginx can use it: pmm/.env's value, with
+# host.docker.internal swapped for the address it stands for.
+#
+# PMM's `location /extensions/` resolves its upstream at request time through
+# Docker's embedded DNS (`resolver 127.0.0.11`, from the container's resolv.conf),
+# and that DNS does not answer extra_hosts names: host.docker.internal exists only
+# in the container's /etc/hosts. So every /extensions/ request through PMM answered
+# 503 ("host.docker.internal could not be resolved (3: Host not found)" in nginx's
+# error log), while pmm-managed reached the same backend by the same name, because
+# Go's resolver reads /etc/hosts. An IP literal skips resolution and passes the
+# entrypoint's <host>:<port> check.
+#
+# The address is the default bridge's gateway, which is what host-gateway maps to
+# unless the daemon sets host-gateway-ip. Docker Desktop's DNS does answer the
+# name, and its bridge gateway is not the host, so there the name stays. Any other
+# host in pmm/.env (an IP, a container name) is passed through untouched.
+pmm_extensions_address() {
+  local addr gw
+  addr="$(env_value "$PMM_DIR/.env" PMM_EXTENSIONS_ADDRESS)"
+  addr="${addr:-host.docker.internal:8000}"
+  if [[ "${addr%:*}" == host.docker.internal ]] &&
+     [[ "$(docker version --format '{{.Server.Platform.Name}}' 2>/dev/null)" != "Docker Desktop"* ]]; then
+    gw="$(docker network inspect bridge \
+            --format '{{range .IPAM.Config}}{{.Gateway}}{{"\n"}}{{end}}' 2>/dev/null |
+          grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1 || true)"
+    if [[ -n "$gw" ]]; then
+      addr="$gw:${addr##*:}"
+    else
+      warn "no IPv4 gateway on Docker's bridge network; PMM's /extensions/ will answer 503"
+    fi
+  fi
+  printf '%s\n' "$addr"
+}
+
 # Both compose files, in order. The first one fixes the project directory, so
 # pmm/ must lead: it keeps the project name `pmm` (as `make env-up` produces) and
 # makes the override's relative paths resolve against the pmm checkout.
 pmm_compose() {
-  ( cd "$PMM_DIR" && COMPOSE_PROFILES=pmm docker compose \
+  local extensions_address
+  extensions_address="$(pmm_extensions_address)"
+  ( cd "$PMM_DIR" && COMPOSE_PROFILES=pmm OM_PMM_EXTENSIONS_ADDRESS="$extensions_address" \
+      docker compose \
       -f docker-compose.dev.yml \
       -f "$HARNESS_DIR/pmm-compose.override.yml" "$@" )
 }

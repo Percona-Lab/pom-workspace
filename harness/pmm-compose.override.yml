@@ -16,10 +16,18 @@
 
 services:
   pmm-server:
-    # Lets the SEP locations reach a SEP backend running natively on the host
-    # (./om start sep-backend). Implicit on Docker Desktop, explicit on Linux.
+    # Lets pmm-managed reach a SEP backend running natively on the host
+    # (./om start sep-backend) at PMM_EXTENSIONS_URL. Implicit on Docker Desktop,
+    # explicit on Linux.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+
+    # PMM's nginx cannot use that name: it resolves the /extensions/ upstream
+    # through Docker's DNS, which does not answer extra_hosts entries. om's
+    # pmm_extensions_address turns pmm/.env's value into one it can (the bridge
+    # gateway's IP on Linux) and passes it here; this wins over env_file.
+    environment:
+      PMM_EXTENSIONS_ADDRESS: ${OM_PMM_EXTENSIONS_ADDRESS:?run compose for this project through ./om, which sets OM_PMM_EXTENSIONS_ADDRESS}
 
     # Same probe as the image, with a start period that matches a cold start.
     #
