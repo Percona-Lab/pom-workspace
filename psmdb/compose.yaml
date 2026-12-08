@@ -168,17 +168,23 @@ x-client-node-rocky: &client-node-rocky
 #   faults-crash          scan payload dies with a traceback     scan: scan_crashed
 #   faults-silent         scan payload exits 0, prints nothing   scan: no_output
 #   faults-hang           scan payload sleeps an hour            scan: timed_out after TASK_TIMEOUT
-#   faults-mongod-present a fake mongod on PATH                  install: pre_check "mongod is already installed"
+#   faults-mongod-present a fake mongod on PATH                  install: refused at the request (HTTP 400 "a scan
+#                                                                found MongoDB ... already installed"); Nodes: "Not a target"
 #   faults-low-disk       1 GiB tmpfs over /var/lib/mongo        install: pre_check "less than ... bytes free"
 #   faults-no-repo        repo.percona.com -> 127.0.0.1          install: configure_repository fails
 #   faults-port-busy      something listening on 27017           install: start_service or verify fails
-#   faults-db-auth        wrong password in /root/.mongodb_uri   scan: database_auth_failed (service row)
+#   faults-db-auth        wrong password in /root/.mongodb_uri   scan OK (credential-free since PMM-15974)
 #   faults-db-down        mongod frozen after registering        scan: database_unreachable (service row)
 #
 # The first five never complete a scan, so PMM also refuses to install onto them
 # ("no scan has reported its operating system"): that is the install side of a
 # scan failure. All but the two database nodes are Rocky client hosts, so the
 # install faults exercise om_bootstrap's dnf path.
+#
+# Two rows expect no error. The scan finds faults-mongod-present's fake mongod, so
+# PMM refuses the install before any run; pre_check's own "already installed" check
+# fires only for a mongod that appears after the last scan. faults-db-auth stays as
+# the regression test for the credential-free scan: it has to scan OK.
 x-fault-client: &fault-client
   <<: *client-node-rocky
   image: openmanager/pmm-client-node-rocky-fault:3

@@ -4,8 +4,9 @@
 # register.sh needs mongod answering with the real password to write
 # /root/.mongodb_uri, and PMM has to know the service for a scan to target it.
 #
-#   db-auth   the password the scan reads from /root/.mongodb_uri becomes a wrong
-#             one, so its connection is refused: database_auth_failed.
+#   db-auth   the password in /root/.mongodb_uri becomes a wrong one. The scan has
+#             not read that file since PMM-15974, so it has to scan OK: this node
+#             is the regression test for the credential-free scan.
 #   db-down   mongod is frozen (SIGSTOP), so the scan's connection times out:
 #             database_unreachable. PMM shows the member down meanwhile.
 

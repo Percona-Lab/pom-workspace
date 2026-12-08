@@ -134,7 +134,7 @@
 #             faults - one node per deliberate fault (faults-no-pypi, faults-crash,
 #             faults-mongod-present, faults-db-auth, ...), each making an
 #             inventory scan or a MongoDB install fail in one known way; the
-#             table in psmdb/compose.yaml says which error each should produce.
+#             table in psmdb/compose.yaml says what each should produce.
 # Groups:     sep (= sep-backend + sep-frontend), clusters (= all four PSMDB
 #             topologies, also spelled psmdb), all
 #
