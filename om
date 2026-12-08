@@ -61,6 +61,11 @@
 #                           (psmdb-s3, the default) or the cluster's own volume at
 #                           /var/lib/pbm, the same path on every member. Without a
 #                           kind it shows the current storage and its backups.
+#   ./om pbm use <cluster> [<version>]
+#                           install PBM <version> (e.g. 2.15.0) on every member and
+#                           restart the agents, until the containers are recreated;
+#                           psmdb/Dockerfile's PBM_VERSION pins the image's release.
+#                           Without a version it lists each member's and the repo's.
 #   ./om chaos [sub]        test VMs on Percona's CHAOS cloud: list [--json],
 #                           show <host>, create <hostname> [--pin <pin>] [--days 14]
 #                           [--os/--vcpu/--memory/--disk], extend <host> [--days N
@@ -4083,7 +4088,11 @@ lease_check_command() { # cmd args...
     bootstrap|setup|env|start|restart|reregister|build) lease_guard take "$what" ;;
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
-    pbm) if [[ "${1:-}" == storage && $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
+    pbm)
+      case "${1:-}" in
+        storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
+      esac
+      ;;
     inventory)
       case "${1:-}" in
         run|sync) lease_guard take "$what" ;;
@@ -4253,11 +4262,134 @@ pbm_cmd_storage() { # cluster [s3|filesystem]
   pbm_exec "$node" status -s backups
 }
 
+# Refreshes the PBM repo alone: a node keeps no apt lists, and PBM's are all a
+# version switch needs.
+PBM_APT_UPDATE='apt-get update -qq -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/percona-pbm-release.list -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0'
+
+# Runs on one member: install the release, restart the agent if the member runs
+# one, and print "<version> agent|cli". --force-confold keeps register.sh's
+# /etc/default/pbm-agent, which the package ships as a conffile.
+PBM_USE_SCRIPT='set -euo pipefail
+want="$1"
+if [[ "$(dpkg-query -W -f "\${Version}" percona-backup-mongodb)" != "$want"-* ]]; then
+  export DEBIAN_FRONTEND=noninteractive
+  '"$PBM_APT_UPDATE"'
+  apt-get install -y -qq --allow-downgrades -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold "percona-backup-mongodb=$want-*"
+fi
+systemctl daemon-reload
+role=cli
+if [[ ! -e /run/om-no-pbm-agent ]]; then systemctl restart pbm-agent; role=agent; fi
+echo "$(pbm version --short) $role"'
+
+pbm_pin() { sed -n 's/^ARG PBM_VERSION=//p' "$PSMDB_DIR/Dockerfile"; }
+
+pbm_members() { # cluster -> "<container> <state>" for each of its containers
+  docker ps -a --filter label=com.docker.compose.project=psmdb-sandbox \
+    --format '{{.Names}} {{.State}}' | awk -v p="$1-" 'index($1, p) == 1' | sort
+}
+
+pbm_installed() { # container -> the PBM release dpkg has, e.g. 2.17.0
+  docker exec "$1" dpkg-query -W -f '${Version}' percona-backup-mongodb </dev/null 2>/dev/null \
+    | sed 's/-[^-]*$//' || true
+}
+
+pbm_repo_versions() { # container -> the releases the PBM repo offers, newest first
+  docker exec "$1" bash -c "$PBM_APT_UPDATE && apt-cache madison percona-backup-mongodb" </dev/null \
+    | awk '$NF == "Packages" { sub(/-[^-]*$/, "", $3); print $3 }'
+}
+
+pbm_cmd_use() { # cluster [version]
+  local cluster="${1:-}" want="${2:-}" node line n state have available
+  [[ -n "$cluster" ]] || die "usage: ./om pbm use <cluster> [<version>]"
+  node="$(pbm_node "$cluster")"
+  local -a nodes=() haves=()
+  while read -r n state; do
+    [[ "$state" == running ]] || die "$n is $state: start the whole cluster first (./om start $cluster)"
+    nodes+=("$n")
+    haves+=("$(pbm_installed "$n")")
+  done < <(pbm_members "$cluster")
+  (( ${#nodes[@]} > 0 )) || die "$cluster is not running: ./om start $cluster"
+
+  if ! available="$(pbm_repo_versions "$node")"; then
+    [[ -z "$want" ]] || die "$node could not read the PBM repo (network or DNS?)"
+    available=""
+  fi
+  if [[ -z "$want" ]]; then
+    info "PBM on $cluster"
+    for n in "${!nodes[@]}"; do printf '  %-34s %s\n' "${nodes[$n]}" "${haves[$n]:-none}"; done
+    dim "image pin: $(pbm_pin) (psmdb/Dockerfile PBM_VERSION)"
+    if [[ -n "$available" ]]; then dim "repo: $(paste -sd' ' <<<"$available")"
+    else dim "repo: unreachable from $node"; fi
+    return 0
+  fi
+  grep -qxF "$want" <<<"$available" \
+    || die "PBM $want is not in the repo; it has: $(paste -sd' ' <<<"$available")"
+  if [[ "$(printf '%s\n' "${haves[@]}" | sort -u)" == "$want" ]]; then
+    ok "$cluster: every member already has PBM $want"
+    return 0
+  fi
+
+  # Agents restarted under a backup or restore would leave it hanging.
+  if line="$(pbm_exec "$node" status -s running 2>&1)"; then
+    grep -q '(none)' <<<"$line" || die "PBM is busy on $cluster; wait for it: $(grep -v '^[=[:space:]]*$' <<<"$line" | tail -n 1)"
+  else
+    warn "could not read PBM's status on $node; switching anyway"
+  fi
+  for have in "${haves[@]}"; do
+    if [[ -n "$have" && "$have" != "$want" \
+          && "$(printf '%s\n%s\n' "$have" "$want" | sort -V | head -n 1)" == "$want" ]]; then
+      warn "a downgrade from $have: backups and config a newer PBM wrote may not read back"
+      break
+    fi
+  done
+
+  info "$cluster: installing PBM $want on ${#nodes[@]} member(s)"
+  local tmp rc=0 agents=0 out
+  local -a pids=()
+  tmp="$(mktemp -d)"
+  for n in "${nodes[@]}"; do
+    docker exec "$n" bash -c "$PBM_USE_SCRIPT" pbm-use "$want" </dev/null >"$tmp/$n" 2>&1 &
+    pids+=($!)
+  done
+  for n in "${!nodes[@]}"; do
+    out="$tmp/${nodes[$n]}"
+    if wait "${pids[$n]}" && [[ "$(tail -n 1 "$out")" == "$want "* ]]; then
+      [[ "$(tail -n 1 "$out")" == *" agent" ]] && agents=$(( agents + 1 ))
+      ok "${nodes[$n]}: $(tail -n 1 "$out")"
+    else
+      rc=1
+      warn "${nodes[$n]}: the install failed"
+      tail -n 5 "$out" | sed 's/^/      /' >&2
+    fi
+  done
+  rm -rf "$tmp"
+  (( rc == 0 )) || die "PBM $want is not on every member of $cluster: fix the above and run it again"
+
+  # pbm status lists an agent once it has sent a heartbeat from the new binary.
+  local i total good
+  for i in $(seq 1 20); do
+    line="$(pbm_exec "$node" status -s cluster 2>/dev/null || true)"
+    total="$(grep -c 'pbm-agent' <<<"$line" || true)"
+    good="$(grep 'pbm-agent' <<<"$line" | grep -F "v$want" | grep -c ' OK' || true)"
+    (( total == agents && good == agents )) && break
+    sleep 3
+  done
+  if (( total != agents || good != agents )); then
+    printf '%s\n' "$line" >&2
+    die "$good of $agents agent(s) report PBM $want and OK after 60s"
+  fi
+  ok "$cluster: all $agents agent(s) run PBM $want"
+  [[ "$want" == "$(pbm_pin)" ]] \
+    || dim "until the containers are recreated, which brings back the image's PBM $(pbm_pin)"
+}
+
 cmd_pbm() {
   local sub="${1:-}"; shift || true
   case "$sub" in
     storage) pbm_cmd_storage "$@" ;;
-    *) die "usage: ./om pbm storage <cluster> [s3|filesystem]" ;;
+    use) pbm_cmd_use "$@" ;;
+    *) die "usage: ./om pbm storage <cluster> [s3|filesystem] | use <cluster> [<version>]" ;;
   esac
 }
 

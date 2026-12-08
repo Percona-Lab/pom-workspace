@@ -180,6 +180,14 @@ has a volume mounted at `/var/lib/pbm` on every member that runs pbm-agent, for 
 filesystem storage: `./om pbm storage <cluster> filesystem` switches to it, `s3`
 switches back, and with no kind it shows the current storage and its backups.
 
+**PBM's version.** The image installs the PBM release `PBM_VERSION` in the
+`Dockerfile` names, not the repo's newest, so a new PBM release changes no sandbox
+until the pin moves. `./om pbm use <cluster> <version>` installs another release on
+every member in place, with the same package upgrade a real host would get, and
+restarts the agents. It refuses while a backup or restore runs and lasts until the
+containers are recreated. With no version it lists each member's release and the
+ones the repo offers (2.6.0 and later for this image's Ubuntu 24.04).
+
 ---
 
 ## 6. Known rough edges

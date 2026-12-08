@@ -83,6 +83,11 @@ ARG BASE_OS=ubuntu
 # need a rebuild.
 ARG PSMDB_REPO=psmdb-70
 
+# The PBM release a database node is built with, pinned so that a new PBM in the
+# repo changes no sandbox by itself. `./om pbm use` switches a running cluster to
+# another release in place, the way a host would be upgraded.
+ARG PBM_VERSION=2.17.0
+
 # The percona-release channel pmm-client comes from. `testing` carries release
 # candidates, which is how harness/release/ puts an RC client on every node.
 ARG PMM_CLIENT_CHANNEL=release
@@ -184,13 +189,13 @@ RUN percona-release enable-only "${PSMDB_REPO}" release \
                 percona-server-mongodb-mongos \
                 percona-server-mongodb-shell \
                 percona-mongodb-mongosh \
-                percona-backup-mongodb; \
+                "percona-backup-mongodb=${PBM_VERSION}-*"; \
         fi \
         && rm -rf /var/lib/apt/lists/*; \
     else \
         dnf install -y pmm-client \
         && if [ "${WITH_PSMDB}" = "1" ]; then \
-            dnf install -y percona-server-mongodb percona-backup-mongodb; \
+            dnf install -y percona-server-mongodb "percona-backup-mongodb-${PBM_VERSION}"; \
         fi \
         && dnf clean all; \
     fi
