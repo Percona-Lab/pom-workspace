@@ -56,6 +56,12 @@
 #   ./om lease [sub]        who holds this host's stack: show [--check], take,
 #                           renew, release, steal --reason <why>, log [n];
 #                           [--for 4h] [--name <name>] [--purpose <text>]
+#   ./om chaos [sub]        test VMs on Percona's CHAOS cloud: list [--json],
+#                           show <host>, create <hostname> [--pin <pin>] [--days 14]
+#                           [--os/--vcpu/--memory/--disk], extend <host> [--days N
+#                           | --until YYYY-MM-DD], delete <host> --confirm <hostname>.
+#                           Needs CHAOS_API_URL and CHAOS_API_TOKEN; create needs
+#                           CHAOS_ENGINEER. Every VM it creates has a deletion date.
 #   ./om doctor             check prerequisites only
 #
 # Run state is per host, not per checkout: the native processes' pids and logs, the
@@ -4140,6 +4146,221 @@ cmd_lease() {
   esac
 }
 
+# ---------------------------------------------------------------------------
+# chaos: test VMs on Percona's CHAOS cloud
+# ---------------------------------------------------------------------------
+
+# The API's address and credentials come from the environment, so this public
+# repository names no internal host:
+#   CHAOS_API_URL    the API's proxmox-instances collection URL
+#   CHAOS_API_TOKEN  an API token, sent in a header read through a file descriptor so
+#                    it never appears on a command line
+#   CHAOS_ENGINEER   the CHAOS user whose SSH keys a new VM gets
+CHAOS_USAGE='usage: ./om chaos list [--json]
+       ./om chaos show <host>
+       ./om chaos create <hostname> [--pin <pin>] [--purpose <text>] [--days 14]
+                         [--os "Ubuntu 24.04"] [--vcpu 16] [--memory 32] [--disk 100] [--no-wait]
+       ./om chaos extend <host> [--days 14 | --until YYYY-MM-DD]
+       ./om chaos delete <host> --confirm <hostname>'
+CHAOS_DAYS_DEFAULT=14
+CHAOS_POLL="${OM_CHAOS_POLL:-15}"
+
+chaos_env() {
+  [[ -n "${CHAOS_API_URL:-}" ]] || die "CHAOS_API_URL is not set (the CHAOS API's proxmox-instances collection URL)"
+  [[ -n "${CHAOS_API_TOKEN:-}" ]] || die "CHAOS_API_TOKEN is not set"
+  CHAOS_BASE="${CHAOS_API_URL%/}"
+}
+
+# method path [json] -> the response body. Exits on a transport error or a non-2xx
+# answer, after printing the start of the body.
+chaos_api() {
+  local method="$1" path="$2" body="${3:-}" out code=""
+  out="$(mktemp)"
+  if [[ -n "$body" ]]; then
+    code="$(curl -sS -m 60 -o "$out" -w '%{http_code}' -X "$method" \
+              -H @<(printf 'Authorization: Token %s\n' "$CHAOS_API_TOKEN") \
+              -H 'Accept: application/json' -H 'Content-Type: application/json' \
+              --data-binary @- "$CHAOS_BASE$path" <<<"$body")" || code=000
+  else
+    code="$(curl -sS -m 60 -o "$out" -w '%{http_code}' -X "$method" \
+              -H @<(printf 'Authorization: Token %s\n' "$CHAOS_API_TOKEN") \
+              -H 'Accept: application/json' "$CHAOS_BASE$path")" || code=000
+  fi
+  if [[ "$code" != 2* ]]; then
+    if [[ "$code" == 000 ]]; then
+      err "CHAOS API unreachable: $method $path (it answers on the VPN only)"
+    else
+      err "CHAOS API answered HTTP $code to $method $path"
+      head -c 400 "$out" | sed 's/^/    /' >&2; echo >&2
+    fi
+    rm -f "$out"; exit 1
+  fi
+  cat "$out"; rm -f "$out"
+}
+
+# The VMs this token sees, without user_data: cloud-init can carry secrets.
+chaos_list() { # [--json]
+  [[ -z "${1:-}" || "$1" == --json ]] || die "$CHAOS_USAGE"
+  local json
+  json="$(chaos_api GET '/?page_size=200')"
+  CHAOS_JSON="$json" python3 -I - "${1:-}" <<'PY'
+import datetime, json, os, sys
+d = json.loads(os.environ["CHAOS_JSON"])
+rows = d.get("results", []) if isinstance(d, dict) else d
+for r in rows:
+    r.pop("user_data", None)
+if sys.argv[1] == "--json":
+    print(json.dumps(sorted(rows, key=lambda r: r.get("hostname") or ""), indent=2, sort_keys=True))
+    sys.exit()
+now = datetime.datetime.now(datetime.timezone.utc)
+def deletion(s):
+    if not s:
+        return "never"
+    t = datetime.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    days = (t - now).total_seconds() / 86400
+    return f"{t:%Y-%m-%d} " + ("expired" if days < 0 else f"{days:.0f}d left")
+fmt = "{:>6}  {:<20} {:<15} {:<8} {:<14} {:>4} {:>4}  {:<20} {:<26} {}"
+print(fmt.format("id", "hostname", "ip", "status", "os", "cpu", "mem", "deletion", "created by", "description").rstrip())
+for r in sorted(rows, key=lambda r: r.get("hostname") or ""):
+    print(fmt.format(str(r.get("identifier", "")), r.get("hostname") or "", r.get("ip_address") or "-",
+                     r.get("status") or "", r.get("os") or "", str(r.get("vcpu", "")), f"{r.get('memory', '')}G",
+                     deletion(r.get("deletion_date")), r.get("created_by") or r.get("installed_engineer") or "",
+                     r.get("description") or "").rstrip())
+if isinstance(d, dict) and d.get("next"):
+    print("(more VMs than one page shows)")
+PY
+}
+
+# host name or CHAOS id -> CHAOS_ID, CHAOS_HOSTNAME, CHAOS_IP ("-" when it has none)
+chaos_resolve() {
+  local json line
+  json="$(chaos_api GET '/?page_size=200')"
+  line="$(CHAOS_JSON="$json" python3 -I - "$1" <<'PY'
+import json, os, sys
+d = json.loads(os.environ["CHAOS_JSON"])
+rows = d.get("results", []) if isinstance(d, dict) else d
+m = [r for r in rows if sys.argv[1] in (str(r.get("identifier")), r.get("hostname"))]
+if len(m) != 1:
+    sys.exit(1)
+print(m[0].get("identifier"), m[0].get("hostname"), m[0].get("ip_address") or "-")
+PY
+)" || die "no single CHAOS VM is named or numbered '$1' (./om chaos list)"
+  read -r CHAOS_ID CHAOS_HOSTNAME CHAOS_IP <<<"$line"
+}
+
+chaos_show() { # host
+  [[ -n "${1:-}" ]] || die "$CHAOS_USAGE"
+  chaos_resolve "$1"
+  local json
+  json="$(chaos_api GET "/$CHAOS_ID/")"
+  CHAOS_JSON="$json" python3 -I - <<'PY'
+import json, os
+r = json.loads(os.environ["CHAOS_JSON"])
+r.pop("user_data", None)
+for k in sorted(r):
+    print(f"  {k:<24} {r[k]}")
+PY
+}
+
+chaos_wait_running() { # id hostname
+  local i json st="" ip=""
+  for (( i = 0; i < 600 / CHAOS_POLL + 1; i++ )); do
+    json="$(chaos_api GET "/$1/")"
+    read -r st ip <<<"$(CHAOS_JSON="$json" python3 -I -c 'import json, os; r = json.loads(os.environ["CHAOS_JSON"]); print(r.get("status") or "-", r.get("ip_address") or "-")')"
+    if [[ "$st" == running && "$ip" != - ]]; then
+      ok "$2 is running at $ip"
+      dim "ssh $CHAOS_ENGINEER@$ip   (SSH answers about a minute later)"
+      return 0
+    fi
+    sleep "$CHAOS_POLL"
+  done
+  die "$2 (CHAOS VM $1) has no running state and IP after 10 minutes (last status: $st)"
+}
+
+chaos_create() { # hostname [options]
+  local host="${1:-}"; shift || true
+  [[ -n "$host" && "$host" != -* ]] || die "$CHAOS_USAGE"
+  local os="Ubuntu 24.04" vcpu=16 memory=32 disk=100 days="$CHAOS_DAYS_DEFAULT" pin="" purpose="" wait=1 n
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --os)      os="${2:?--os needs a value}"; shift 2 ;;
+      --vcpu)    vcpu="${2:?--vcpu needs a value}"; shift 2 ;;
+      --memory)  memory="${2:?--memory needs a value}"; shift 2 ;;
+      --disk)    disk="${2:?--disk needs a value}"; shift 2 ;;
+      --days)    days="${2:?--days needs a value}"; shift 2 ;;
+      --pin)     pin="${2:?--pin needs a value}"; shift 2 ;;
+      --purpose) purpose="${2:?--purpose needs a value}"; shift 2 ;;
+      --no-wait) wait=0; shift ;;
+      *) die "$CHAOS_USAGE" ;;
+    esac
+  done
+  for n in "$vcpu" "$memory" "$disk" "$days"; do
+    [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "--vcpu, --memory, --disk and --days take whole numbers above 0; every VM made here expires"
+  done
+  [[ -n "${CHAOS_ENGINEER:-}" ]] || die "CHAOS_ENGINEER is not set (the CHAOS user whose SSH keys the VM gets)"
+  local desc="om: pin=${pin:-main}${purpose:+; $purpose}" body json id
+  body="$(python3 -I -c 'import json, sys; a = sys.argv; print(json.dumps({"hostname": a[1], "os": a[2], "vcpu": int(a[3]), "memory": int(a[4]), "disk": int(a[5]), "delete_after_days": int(a[6]), "description": a[7], "installed_engineer": a[8]}))' \
+            "$host" "$os" "$vcpu" "$memory" "$disk" "$days" "$desc" "$CHAOS_ENGINEER")"
+  info "CHAOS: creating $host ($os, $vcpu vCPU, ${memory}G, ${disk}G disk, deleted after $days days)"
+  json="$(chaos_api POST / "$body")"
+  id="$(CHAOS_JSON="$json" python3 -I -c 'import json, os; print(json.loads(os.environ["CHAOS_JSON"]).get("identifier") or "")')"
+  [[ -n "$id" ]] || die "CHAOS accepted the request but returned no identifier"
+  ok "$host is CHAOS VM $id ($desc)"
+  if [[ "$wait" == 1 ]]; then chaos_wait_running "$id" "$host"; fi
+}
+
+chaos_extend() { # host [--days N | --until YYYY-MM-DD]
+  local host="${1:-}"; shift || true
+  [[ -n "$host" && "$host" != -* ]] || die "$CHAOS_USAGE"
+  local days="$CHAOS_DAYS_DEFAULT" until=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --days)  days="${2:?--days needs a value}"; shift 2 ;;
+      --until) until="${2:?--until needs a date}"; shift 2 ;;
+      *) die "$CHAOS_USAGE" ;;
+    esac
+  done
+  if [[ -z "$until" ]]; then
+    [[ "$days" =~ ^[1-9][0-9]*$ ]] || die "--days takes a whole number above 0"
+    until="$(date -u -d "+$days days" +%F)"
+  fi
+  [[ "$until" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && date -u -d "$until" >/dev/null 2>&1 \
+    || die "--until takes a date as YYYY-MM-DD"
+  (( $(date -u -d "$until" +%s) > $(date -u +%s) )) || die "--until must be in the future"
+  chaos_resolve "$host"
+  chaos_api PATCH "/$CHAOS_ID/" "{\"deletion_date\": \"${until}T00:00:00Z\"}" >/dev/null
+  ok "$CHAOS_HOSTNAME (CHAOS VM $CHAOS_ID) now has deletion date $until"
+}
+
+chaos_delete() { # host --confirm hostname
+  local host="${1:-}" confirm=""; shift || true
+  [[ -n "$host" && "$host" != -* ]] || die "$CHAOS_USAGE"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --confirm) confirm="${2:?--confirm needs the hostname}"; shift 2 ;;
+      *) die "$CHAOS_USAGE" ;;
+    esac
+  done
+  chaos_resolve "$host"
+  [[ "$confirm" == "$CHAOS_HOSTNAME" ]] \
+    || die "deleting a VM destroys its disk; repeat its hostname: ./om chaos delete $host --confirm $CHAOS_HOSTNAME"
+  chaos_api DELETE "/$CHAOS_ID/terminate/" >/dev/null
+  ok "$CHAOS_HOSTNAME (CHAOS VM $CHAOS_ID) is being deleted"
+}
+
+cmd_chaos() {
+  local sub="${1:-list}"; shift || true
+  chaos_env
+  case "$sub" in
+    list)   chaos_list "$@" ;;
+    show)   chaos_show "$@" ;;
+    create) chaos_create "$@" ;;
+    extend) chaos_extend "$@" ;;
+    delete) chaos_delete "$@" ;;
+    *) die "$CHAOS_USAGE" ;;
+  esac
+}
+
 # Prints the header comment block as the help text: from the first line of the
 # block to the blank line that ends it, so it stays right as the block grows.
 usage() { sed -n '3,/^$/p' "${BASH_SOURCE[0]}" | sed "s/^# \{0,1\}//"; }
@@ -4172,6 +4393,7 @@ main() {
     pmm-inventory) cmd_pmm_inventory "$@" ;;
     reset)   cmd_reset "$@" ;;
     lease)   cmd_lease "$@" ;;
+    chaos)   cmd_chaos "$@" ;;
     doctor)  cmd_doctor ;;
     ""|-h|--help|help) usage ;;
     *) err "unknown command '$cmd'"; echo; usage; exit 1 ;;

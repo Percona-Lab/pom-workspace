@@ -47,6 +47,7 @@ Then, day to day:
 | `./om inventory` | what OM has discovered about the estate (§7) |
 | `./om lease` | who holds this host's stack (§5.1) |
 | `./om doctor` | prerequisites and common misconfigurations |
+| `./om chaos` | test VMs on Percona's CHAOS cloud (§8.1) |
 
 Start only the topology the work needs - a sharded cluster costs real memory, and four of
 them cost four times as much:
@@ -582,6 +583,33 @@ command. Recreating the container resets the UI to the image's copy.
 SEP needs no build step: the backend reloads and the frontend runs under Vite.
 
 After a rebuild that changes inventory, refresh SEP's copy with `./om topology sync`.
+
+### 8.1 Test VMs on CHAOS
+
+Testers and long-running checks use VMs on Percona's internal CHAOS cloud. `./om chaos`
+lists, creates, extends and deletes them through the CHAOS API, which answers on the VPN
+only. Its address and your credentials come from the environment, so nothing internal is
+committed here:
+
+| Variable | |
+| --- | --- |
+| `CHAOS_API_URL` | the API's proxmox-instances collection URL |
+| `CHAOS_API_TOKEN` | your API token; `./om` hands it to curl through a file descriptor, never on a command line |
+| `CHAOS_ENGINEER` | the CHAOS user whose SSH keys a new VM gets (`create` only) |
+
+```bash
+./om chaos list                          # the VMs your token sees, with days left
+./om chaos create om-qa-1 --pin work-week-50 --purpose "e2e lane"
+./om chaos extend om-qa-1 --days 7       # or --until 2026-12-31
+./om chaos delete om-qa-1 --confirm om-qa-1
+```
+
+`create` defaults to Ubuntu 24.04, 16 vCPU, 32G memory and a 100G disk, waits until the
+VM is running and has an address, and records the pin and purpose in its description.
+Every VM gets a deletion date, 14 days out unless `--days` says otherwise, and CHAOS stops
+the VM once that date passes: extend one you still need before then. `delete` asks for
+the hostname a second time because it cannot be undone. Neither `list` nor `show` prints a
+VM's cloud-init `user_data`, which can carry secrets.
 
 ## 9. Ports
 
