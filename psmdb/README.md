@@ -231,7 +231,8 @@ Everything is idempotent — containers get recreated onto existing data volumes
 | File | Role |
 | --- | --- |
 | `Dockerfile` | both node images - PSMDB 7.0 + PBM + pmm-client + python3 from Percona apt repos, or `WITH_PSMDB=0` for the client-only build |
-| `compose.yaml` | four database profiles + `pmm-client`, MinIO, joins `pmm_default` |
+| `compose.yaml` | four database profiles + `pmm-client`, the S3 store (Garage), joins `pmm_default` |
+| `garage.toml` | the S3 store's config: one node, S3 API on 9000, region `us-east-1` |
 | `bootstrap.sh` | generates `secrets/keyfile`, checks the network exists |
 | `systemd/pmm-agent.service` | the one unit both images run |
 | `systemd/mongo.service`, `cluster-init.service`, `register.service` | three of the database units, `WITH_PSMDB=1` only |
@@ -290,7 +291,7 @@ every node in the sandbox, so it never has to ask which kind it is looking at.
 it its own private profile alongside `pmm-client`) and bump `CLIENT_NODES` in
 `../om` to match.
 
-**MinIO does not come up with them.** It carries the four database profiles
+**The S3 store does not come up with them.** It carries the four database profiles
 rather than none, because a host with no database has nothing to back up.
 
 **Rocky Linux instead of Ubuntu.** `pmm-client-rocky` is the same pool, built

@@ -208,8 +208,8 @@ storage:
     region: ${PBM_S3_REGION:-us-east-1}
     forcePathStyle: true
     credentials:
-      access-key-id: ${PBM_S3_ACCESS_KEY:-minioadmin}
-      secret-access-key: ${PBM_S3_SECRET_KEY:-minioadmin}
+      access-key-id: ${PBM_S3_ACCESS_KEY:?}
+      secret-access-key: ${PBM_S3_SECRET_KEY:?}
 EOF
     PBM_MONGODB_URI="mongodb://${PBM_MONGO_USER}:${PBM_MONGO_PASSWORD}@127.0.0.1:${MONGO_PORT}/?authSource=admin" \
         pbm config --file "$conf" >&2 || log "pbm config failed (non-fatal); check the store"

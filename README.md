@@ -632,11 +632,6 @@ connection does not stop it halfway; its log is `~/.om-chaos/deploy-<time>.log`.
 does not rebuild SEP's venv or the frontend's packages: when a branch changes those, run
 `./om setup` there.
 
-MinIO no longer publishes its images, and the PSMDB clusters use them for PBM's storage.
-Until the sandbox moves to another S3 store, `deploy` copies `minio/minio:latest` and
-`minio/mc:latest` from this machine's Docker to a VM that lacks them, and prints which
-image it copied.
-
 SSH host keys are kept in `~/.local/state/om/chaos-known_hosts` under each VM's CHAOS id,
 since CHAOS reuses addresses.
 
@@ -655,7 +650,7 @@ since CHAOS reuses addresses.
 | 9090 | PMM VictoriaMetrics |
 | 9000 / 8123 | PMM ClickHouse TCP / HTTP |
 | 5173 / 2345 | PMM Vite HMR / delve |
-| — | `psmdb/` clusters and their MinIO — **nothing published**, by design |
+| — | `psmdb/` clusters and their S3 store — **nothing published**, by design |
 
 ---
 

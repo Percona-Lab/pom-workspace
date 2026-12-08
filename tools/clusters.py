@@ -24,7 +24,7 @@ import subprocess
 MONGO_PORTS = {"27017", "27018", "27019"}
 
 #: Sidecars and infrastructure deployed under the same environment prefix.
-NOT_MONGO = re.compile(r"pbm-agent|pbm-cli|pmm-server|minio")
+NOT_MONGO = re.compile(r"pbm-agent|pbm-cli|pmm-server|minio|psmdb-s3")
 
 #: Arbiter containers, named ``<cluster>-shard00arb0`` / ``<rs>-arb0``.
 ARBITER = re.compile(r"arb\d*$")

@@ -2003,7 +2003,7 @@ ensure_fault_images() {
 # Only recreating the container clears it, and compose will not do that on its
 # own — from its side nothing changed. So detect the divergence and ask for it.
 # The service list comes from compose rather than from the <profile>-* name
-# prefix, which also covers the profile-less services (minio) that come up
+# prefix, which also covers the profile-less services (the s3 store) that come up
 # alongside every topology and go stale the same way.
 psmdb_stale_network() {
   local profile="$1" want svcs cid nid
@@ -2055,6 +2055,14 @@ start_sandbox_node() {
       # The keyfile is replica-set internal auth. A client host mounts none and
       # joins nothing, so generating one for it would be theatre.
       [[ -f "$PSMDB_DIR/secrets/keyfile" ]] || ( cd "$PSMDB_DIR" && ./bootstrap.sh >/dev/null )
+      # The PBM store was MinIO until Garage replaced it. compose leaves the old
+      # containers running as orphans, where they would answer for psmdb-minio too.
+      local old
+      for old in psmdb-minio psmdb-minio-bucket; do
+        [[ "$(docker inspect -f '{{.Config.Image}}' "$old" 2>/dev/null)" == minio/* ]] || continue
+        dim "removing $old: the sandbox's S3 store is Garage (psmdb-s3) now"
+        docker rm -f "$old" >/dev/null
+      done
       ;;
   esac
 
@@ -4603,21 +4611,6 @@ chaos_deploy() { # host pin [--clusters "..."]
   "${ssh[@]}" "bash $dir/prep-$ts.sh < /dev/null 2>&1 | tee $dir/prep-$ts.log" | sed 's/^/    /' || true
   "${ssh[@]}" "tail -n 1 $dir/prep-$ts.log" 2>/dev/null | grep -q '^PREP_DONE' \
     || die "preparing $CHAOS_HOSTNAME failed; log on the host: ~/$dir/prep-$ts.log"
-
-  # MinIO no longer publishes its images (Docker Hub and quay.io answer "denied"), and the
-  # PSMDB clusters use them as PBM's storage. Until compose moves to an S3 store that can
-  # be pulled, copy them from this host's Docker to a VM that lacks them.
-  local img
-  for img in minio/minio:latest minio/mc:latest; do
-    if "${ssh[@]}" "docker image inspect $img" >/dev/null 2>&1; then continue; fi
-    if docker image inspect "$img" >/dev/null 2>&1; then
-      dim "copying $img ($(docker image inspect -f '{{.Id}} {{.Created}}' "$img" | cut -c8-19,72-82)) to $CHAOS_HOSTNAME: it can no longer be pulled"
-      docker save "$img" | gzip -1 | "${ssh[@]}" "gunzip | docker load" >/dev/null \
-        || die "could not copy $img to $CHAOS_HOSTNAME"
-    else
-      warn "$img is on neither $CHAOS_HOSTNAME nor this host and can no longer be pulled: PSMDB clusters will not start there"
-    fi
-  done
 
   info "2/2  deploy (detached on the host; this follows its log)"
   { printf 'PIN=%q\nCLUSTERS=%q\nHOLDER=%q\nTS=%q\nPIDFILE=%q\n' \

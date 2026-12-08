@@ -134,7 +134,7 @@ flowchart TB
 
     subgraph S3["3 · PSMDB clusters — psmdb/compose.yaml (opt-in)"]
         N1["one container per node:<br/>mongod/mongos + pbm-agent<br/>+ pmm-agent (= Nomad client)"]
-        MIO["psmdb-minio<br/>PBM store"]
+        MIO["psmdb-s3 (Garage)<br/>PBM store"]
     end
 
     PMMC -->|"proxies 5 prefixes to<br/>host.docker.internal:8000"| BE
@@ -217,7 +217,7 @@ flowchart TB
     end
 
     PMM["pmm-server<br/>on network pmm_default"]
-    MIO[("psmdb-minio<br/>PBM S3 store")]
+    MIO[("psmdb-s3 (Garage)<br/>PBM S3 store")]
 
     PA -->|"gRPC :8443 — metrics, QAN,<br/>and the nomad-agent config"| PMM
     NC -->|"Nomad RPC :4647"| PMM
@@ -819,7 +819,7 @@ As configured by this workspace's `pmm/.env` and `om`:
 | 5173 | PMM vite HMR | distinct from SEP's 5174 |
 | 2345 | PMM delve | debugger |
 | 35729–35730 | PMM livereload | |
-| — | `psmdb/` clusters and MinIO | **nothing published**, by design |
+| — | `psmdb/` clusters and their S3 store | **nothing published**, by design |
 
 `./om ports` prints this table plus what is actually listening.
 
@@ -864,14 +864,14 @@ As configured by this workspace's `pmm/.env` and `om`:
 | SEP core app | Grafana in pmm-server | validates a `pmm_session` cookie, maps the org role |
 | PMM nginx | SEP `:8000` | proxies `/api`, `/sep_app`, `/files`, `/stream-logs`, `/execution-events` via `host.docker.internal` |
 | Nomad client | target database | `raw_exec`, commands run directly on the client — in `psmdb/`, in the same container as `mongod` |
-| pbm-agent | `psmdb-minio:9000` | PBM S3 store, network-internal |
+| pbm-agent | `psmdb-s3:9000` (alias `psmdb-minio`) | PBM S3 store (Garage), network-internal |
 
 ## The files that define all this
 
 | File | Defines |
 | --- | --- |
 | [`../om`](../om) | how all three stacks start and stop |
-| [`../psmdb/compose.yaml`](../psmdb/compose.yaml) | the four topologies, MinIO, and the `pmm_default` join |
+| [`../psmdb/compose.yaml`](../psmdb/compose.yaml) | the four topologies, the S3 store, and the `pmm_default` join |
 | [`../psmdb/Dockerfile`](../psmdb/Dockerfile) | the node image, and why it is Ubuntu + apt |
 | [`../psmdb/README.md`](../psmdb/README.md) | the cluster stack in depth: upgrade loop, bootstrap ordering, rough edges |
 | `pmm/.env` | which PMM features this workspace turns on |
