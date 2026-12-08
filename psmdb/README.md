@@ -241,8 +241,8 @@ Everything is idempotent — containers get recreated onto existing data volumes
 | `scripts/run-mongo.sh` | mongod or mongos, one program either way |
 | `scripts/run-pmm-agent.sh` | waits for PMM, `pmm-agent setup`, then the agent |
 | `scripts/wait-pbm-uri.sh` | holds pbm-agent until `register.sh` has written `/etc/default/pbm-agent`; the agent does not run on a mongos, an arbiter or a standalone |
-| `scripts/cluster-init.sh` | `rs.initiate` + root user + PBM store; `sh.addShard` on a mongos |
-| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…`, writes `/root/.mongodb_uri` and `/etc/default/pbm-agent` |
+| `scripts/cluster-init.sh` | `rs.initiate` + root user + PBM's user (`pbm`, PBM's documented roles) + PBM store; `sh.addShard` on a mongos |
+| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…`, writes `/root/.mongodb_uri` and `/etc/default/pbm-agent` (the `pbm` user, no database in the path) |
 | `scripts/register-client.sh` | the same readiness marker, on a host with nothing to register |
 
 ---

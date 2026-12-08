@@ -194,7 +194,7 @@ So in `psmdb/`, **each node is one container** running four things under *superv
 | `mongod` / `mongos` | `mongo` | the database |
 | `pbm-agent` | `pbm-agent` | backups, the way SEP's `backup_mongo` payloads expect |
 | `pmm-agent` | `pmm-agent` | monitoring — and from ≥ 3.2.0 a **Nomad client** |
-| bootstrap, registration | `cluster-init`, `register` | one-shots: `rs.initiate()`, root user, PBM store, `pmm-admin add mongodb` |
+| bootstrap, registration | `cluster-init`, `register` | one-shots: `rs.initiate()`, root user, PBM's `pbm` user, PBM store, `pmm-admin add mongodb` |
 
 Plus `python3` and `venv` in the image, because SEP's `run-python` payloads build a venv
 and `pip install` into it at runtime. That combination — pmm-client's Nomad binary *and*

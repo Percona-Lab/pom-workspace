@@ -9,8 +9,8 @@
 #
 # Two independent jobs, either of which may be off on a given node:
 #
-#   RS_BOOTSTRAP=1     rs.initiate() this member's set, create the root user,
-#                      and (optionally) point PBM at its object store.
+#   RS_BOOTSTRAP=1     rs.initiate() this member's set, create the root user and
+#                      PBM's user, and (optionally) point PBM at its object store.
 #   SHARD_BOOTSTRAP=1  on a mongos: wait for each shard's set to have a primary,
 #                      then sh.addShard it.
 #
@@ -26,6 +26,8 @@ MONGO_PORT="${MONGO_PORT:-27017}"
 REPLSET="${REPLSET:-}"
 MONGO_ROOT_USER="${MONGO_ROOT_USER:-root}"
 MONGO_ROOT_PASSWORD="${MONGO_ROOT_PASSWORD:-root-password}"
+PBM_MONGO_USER="${PBM_MONGO_USER:-pbm}"
+PBM_MONGO_PASSWORD="${PBM_MONGO_PASSWORD:-pbm-password}"
 RS_BOOTSTRAP="${RS_BOOTSTRAP:-0}"
 SHARD_BOOTSTRAP="${SHARD_BOOTSTRAP:-0}"
 # host:port[:arbiter] entries, comma separated. The optional third field is what
@@ -170,6 +172,27 @@ create_root_user() {
     })" >&2
 }
 
+# PBM's documented user and role set: root alone cannot run a logical restore, which
+# deletes and rewrites admin.system.roles. Updated in place, so a set created by an
+# older build of this script gets the roles too.
+create_pbm_user() {
+    [ "${PBM_ENABLED:-1}" = "1" ] || return 0
+    msh_auth admin --eval "
+        if (!db.getRole('pbmAnyAction')) {
+            db.createRole({role: 'pbmAnyAction', roles: [],
+                privileges: [{resource: {anyResource: true}, actions: ['anyAction']}]});
+        }
+        const roles = [{db: 'admin', role: 'readWrite', collection: ''},
+            {db: 'admin', role: 'backup'}, {db: 'admin', role: 'clusterMonitor'},
+            {db: 'admin', role: 'restore'}, {db: 'admin', role: 'pbmAnyAction'}];
+        if (db.getUser('${PBM_MONGO_USER}')) {
+            db.updateUser('${PBM_MONGO_USER}', {pwd: '${PBM_MONGO_PASSWORD}', roles: roles});
+        } else {
+            db.createUser({user: '${PBM_MONGO_USER}', pwd: '${PBM_MONGO_PASSWORD}', roles: roles});
+        }" >/dev/null
+    log "PBM user ${PBM_MONGO_USER} ready"
+}
+
 # PBM keeps its config in the database, so this only needs to run once per set —
 # on whichever member bootstraps it.
 configure_pbm_store() {
@@ -188,7 +211,7 @@ storage:
       access-key-id: ${PBM_S3_ACCESS_KEY:-minioadmin}
       secret-access-key: ${PBM_S3_SECRET_KEY:-minioadmin}
 EOF
-    PBM_MONGODB_URI="mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@127.0.0.1:${MONGO_PORT}/admin?authSource=admin" \
+    PBM_MONGODB_URI="mongodb://${PBM_MONGO_USER}:${PBM_MONGO_PASSWORD}@127.0.0.1:${MONGO_PORT}/?authSource=admin" \
         pbm config --file "$conf" >&2 || log "pbm config failed (non-fatal); check the store"
     log "PBM store configured"
 }
@@ -249,6 +272,7 @@ wait_local_server
 if [ "$RS_BOOTSTRAP" = "1" ]; then
     initiate_replset
     create_root_user
+    create_pbm_user
     configure_pbm_store
 fi
 

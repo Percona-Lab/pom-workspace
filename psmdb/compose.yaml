@@ -102,6 +102,8 @@ x-node: &node
     PMM_PASSWORD: admin
     MONGO_ROOT_USER: root
     MONGO_ROOT_PASSWORD: root-password
+    PBM_MONGO_USER: pbm
+    PBM_MONGO_PASSWORD: pbm-password
     PBM_S3_ENDPOINT: http://psmdb-minio:9000
     PBM_S3_BUCKET: pbm
     PBM_S3_ACCESS_KEY: minioadmin
