@@ -383,7 +383,8 @@ and no certificate handling.
 
 `clusters` (or `psmdb`) starts all four at once. On first use `./om` builds the node image
 and generates `psmdb/secrets/keyfile`; it then waits for every node to finish bootstrap
-and register with PMM, rather than just reporting "started".
+and register with PMM, rather than just reporting "started". The image is rebuilt when
+psmdb/'s build inputs change, so a pull that fixes a node script needs no manual step.
 
 ```bash
 ./om status                          # per-topology container counts

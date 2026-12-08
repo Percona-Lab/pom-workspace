@@ -1937,17 +1937,27 @@ cmd_hosts() {
 #
 # Two images come out of the one psmdb/Dockerfile, selected by --build-arg, so a
 # workspace that only ever starts client hosts never builds the database one and
-# vice versa. Both are cached on the tag alone: change the Dockerfile or anything
-# under psmdb/scripts and you must rebuild by hand, since an existing tag is
-# taken at face value here.
+# vice versa.
 #
-# The one exception is the client: the release stack overlays every node with the
-# client image versions.env pins, recorded as the om.client label. An image whose
-# label does not match the stack is rebuilt, so switching stacks or bumping the pin
-# needs no manual step. Images built before the label existed count as dev.
+# An image records what it was built from in two labels, and is rebuilt when
+# either no longer matches, so a pull or a pin bump needs no manual step:
+#
+#   om.inputs   a hash of the Dockerfile and the scripts/ and systemd/ trees it
+#               copies in, so a fix there reaches nodes at their next start
+#   om.client   the release stack's client image (versions.env), which it
+#               overlays on every node; "dev" otherwise
+#
+# Images built before a label existed count as dev and stale. compose then
+# recreates the profile's containers onto their volumes, which keeps each node's
+# PMM and Nomad identity (run-pmm-agent.sh) and its data.
+node_image_inputs() {
+  ( cd "$PSMDB_DIR" && find Dockerfile scripts systemd -type f -print0 | LC_ALL=C sort -z \
+      | xargs -0 sha256sum | sha256sum | cut -c1-16 )
+}
+
 ensure_node_image() {
   local image="$1"; shift
-  local flavor=dev client have
+  local flavor=dev client have built inputs
   local -a args=()
   if release_mode; then
     client="$(env_value "$RELEASE_VERSIONS" PMM_CLIENT_IMAGE)"
@@ -1955,14 +1965,23 @@ ensure_node_image() {
     args=(--build-arg PMM_CLIENT_OVERLAY=full --build-arg PMM_CLIENT_FB_IMAGE="$client"
           --build-arg PMM_CLIENT_CHANNEL="$(env_value "$RELEASE_VERSIONS" PMM_CLIENT_CHANNEL)")
   fi
+  inputs="$(node_image_inputs)"
   if docker image inspect "$image" >/dev/null 2>&1; then
     have="$(docker image inspect -f '{{index .Config.Labels "om.client"}}' "$image" 2>/dev/null || true)"
-    [[ "${have:-dev}" == "$flavor" ]] && return 0
-    info "psmdb: rebuilding $image for the ${flavor%% *} stack's client (a few minutes)"
+    built="$(docker image inspect -f '{{index .Config.Labels "om.inputs"}}' "$image" 2>/dev/null || true)"
+    have="${have#<no value>}" built="${built#<no value>}"
+    if [[ "${have:-dev}" != "$flavor" ]]; then
+      info "psmdb: rebuilding $image for the ${flavor%% *} stack's client (a few minutes)"
+    elif [[ "$built" != "$inputs" ]]; then
+      info "psmdb: rebuilding $image, psmdb/ changed since it was built (a few minutes)"
+    else
+      return 0
+    fi
   else
     info "psmdb: building $image (first time only, a few minutes)"
   fi
-  ( cd "$PSMDB_DIR" && docker build "$@" "${args[@]}" --label "om.client=$flavor" -t "$image" . ) \
+  ( cd "$PSMDB_DIR" && docker build "$@" "${args[@]}" --label "om.client=$flavor" \
+      --label "om.inputs=$inputs" -t "$image" . ) \
     || die "failed to build $image"
   ok "image built"
 }

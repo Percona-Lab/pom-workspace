@@ -60,7 +60,9 @@ cd /home/plebioda/openmanager
 
 `./om start` builds the node image and generates `secrets/keyfile` on first use,
 and waits for every node to finish bootstrap rather than just reporting
-"started". `clusters` (or `psmdb`) is the group for all four at once.
+"started". `clusters` (or `psmdb`) is the group for all four at once. It rebuilds
+the image when the `Dockerfile`, `scripts/` or `systemd/` changed since the build,
+and compose then recreates the cluster's containers onto their volumes.
 
 Compose directly works too, and is what `om` calls:
 
