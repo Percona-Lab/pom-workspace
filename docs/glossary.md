@@ -193,10 +193,11 @@ Nomad client and no database at all. Full SEP execution hosts that export no ser
 somewhere to run a payload that has nothing to query, and the *before* state of one that
 installs a database. Spawned individually: `./om start pmm-client-node01`.
 
-**Garage.** S3-compatible object storage, the sandbox's PBM backup target (`psmdb-s3`,
-also reachable as `psmdb-minio`). Serves S3 on port 9000, the same default as PMM's
-ClickHouse - in `psmdb/` it publishes nothing, so the two do not contend. It replaced
-**MinIO**, whose container images are no longer published.
+**Silo.** The maintained fork of **MinIO**, S3-compatible object storage, and the
+sandbox's PBM backup target (`psmdb-s3`, also reachable as `psmdb-minio`) at the same tag
+PBM's own tests use. MinIO itself no longer publishes container images. Serves S3 on port
+9000, the same default as PMM's ClickHouse - in `psmdb/` it publishes nothing, so the two
+do not contend.
 
 **Percona Toolkit.** Command-line database utilities. They run on the executor host, not
 on your development machine.

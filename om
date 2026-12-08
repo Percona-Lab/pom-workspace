@@ -2060,12 +2060,12 @@ start_sandbox_node() {
       # The keyfile is replica-set internal auth. A client host mounts none and
       # joins nothing, so generating one for it would be theatre.
       [[ -f "$PSMDB_DIR/secrets/keyfile" ]] || ( cd "$PSMDB_DIR" && ./bootstrap.sh >/dev/null )
-      # The PBM store was MinIO until Garage replaced it. compose leaves the old
-      # containers running as orphans, where they would answer for psmdb-minio too.
+      # The PBM store's container was psmdb-minio before it became psmdb-s3. compose
+      # leaves the old containers running as orphans that would answer for psmdb-minio.
       local old
       for old in psmdb-minio psmdb-minio-bucket; do
         [[ "$(docker inspect -f '{{.Config.Image}}' "$old" 2>/dev/null)" == minio/* ]] || continue
-        dim "removing $old: the sandbox's S3 store is Garage (psmdb-s3) now"
+        dim "removing $old: the sandbox's S3 store is psmdb-s3 now"
         docker rm -f "$old" >/dev/null
       done
       ;;

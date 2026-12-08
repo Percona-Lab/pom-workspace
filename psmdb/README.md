@@ -237,8 +237,7 @@ switches back, and with no kind it shows the current storage and its backups.
 | File | Role |
 | --- | --- |
 | `Dockerfile` | both node images - PSMDB 7.0 + PBM + pmm-client + python3 from Percona apt repos, or `WITH_PSMDB=0` for the client-only build |
-| `compose.yaml` | four database profiles + `pmm-client`, the S3 store (Garage), joins `pmm_default` |
-| `garage.toml` | the S3 store's config: one node, S3 API on 9000, region `us-east-1` |
+| `compose.yaml` | four database profiles + `pmm-client`, the S3 store (Silo, PBM's own test store), joins `pmm_default` |
 | `bootstrap.sh` | generates `secrets/keyfile`, checks the network exists |
 | `systemd/pmm-agent.service` | the one unit both images run |
 | `systemd/mongo.service`, `cluster-init.service`, `register.service` | three of the database units, `WITH_PSMDB=1` only |
