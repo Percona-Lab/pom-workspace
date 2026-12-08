@@ -344,8 +344,8 @@ Commands that change the stack (`bootstrap`, `setup`, `env`, `start`, `restart`,
 `reregister`, `build`, `topology run`, `inventory run|sync|config`) take a free lease for
 whoever runs them; `stop` and `reset` run while it is free without taking it. While
 someone else holds it, all of them refuse with exit code 3 and say who holds it, why, and
-until when. A lease lasts 4 hours, renews as its holder keeps working, and is free once it
-expires.
+until when. A lease lasts 4 hours, or what `--for` asked for, renews for that long as its
+holder keeps working, and is free once it expires.
 
 ```bash
 ./om lease                                  # who holds it, and what is running
