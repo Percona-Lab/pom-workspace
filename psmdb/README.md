@@ -174,6 +174,12 @@ and runs `sh.addShard` for each shard once that shard has elected a primary.
 
 Everything is idempotent — containers get recreated onto existing data volumes.
 
+**PBM's storage.** The bootstrap member points PBM at the S3 store only while PBM has
+no storage yet, so a config a test or OM writes survives a restart. Each cluster also
+has a volume mounted at `/var/lib/pbm` on every member that runs pbm-agent, for PBM's
+filesystem storage: `./om pbm storage <cluster> filesystem` switches to it, `s3`
+switches back, and with no kind it shows the current storage and its backups.
+
 ---
 
 ## 6. Known rough edges

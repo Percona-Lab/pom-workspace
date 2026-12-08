@@ -56,6 +56,11 @@
 #   ./om lease [sub]        who holds this host's stack: show [--check], take,
 #                           renew, release, steal --reason <why>, log [n];
 #                           [--for 4h] [--name <name>] [--purpose <text>]
+#   ./om pbm storage <cluster> [s3|filesystem]
+#                           where the cluster's PBM keeps backups: the S3 store
+#                           (psmdb-s3, the default) or the cluster's own volume at
+#                           /var/lib/pbm, the same path on every member. Without a
+#                           kind it shows the current storage and its backups.
 #   ./om chaos [sub]        test VMs on Percona's CHAOS cloud: list [--json],
 #                           show <host>, create <hostname> [--pin <pin>] [--days 14]
 #                           [--os/--vcpu/--memory/--disk], extend <host> [--days N
@@ -4078,6 +4083,7 @@ lease_check_command() { # cmd args...
     bootstrap|setup|env|start|restart|reregister|build) lease_guard take "$what" ;;
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
+    pbm) if [[ "${1:-}" == storage && $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
     inventory)
       case "${1:-}" in
         run|sync) lease_guard take "$what" ;;
@@ -4196,6 +4202,62 @@ cmd_lease() {
       fi
       ;;
     *) die "$LEASE_USAGE" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# pbm: PBM on the sandbox clusters
+# ---------------------------------------------------------------------------
+
+# PBM's CLI must reach the set that holds PBM's config: the replica set itself, or
+# a sharded cluster's config servers. These members bootstrap those sets.
+pbm_node() { # cluster -> container
+  case "${1:-}" in
+    replicaset-single|replicaset-cluster) echo "$1-node00" ;;
+    sharded-cluster) echo sharded-cluster-cfg00 ;;
+    standalone) die "standalone runs no pbm-agent: PBM needs a replica set's oplog" ;;
+    *) die "unknown cluster '${1:-}': replicaset-single, replicaset-cluster or sharded-cluster" ;;
+  esac
+}
+
+pbm_exec() { # node pbm-args...
+  local node="$1"; shift
+  docker exec -i "$node" bash -c 'set -a; . /etc/default/pbm-agent; set +a; exec pbm "$@"' pbm "$@"
+}
+
+pbm_cmd_storage() { # cluster [s3|filesystem]
+  local cluster="${1:-}" kind="${2:-}" node
+  [[ -n "$cluster" ]] || die "usage: ./om pbm storage <cluster> [s3|filesystem]"
+  node="$(pbm_node "$cluster")"
+  [[ "$(docker inspect -f '{{.State.Running}}' "$node" 2>/dev/null)" == true ]] \
+    || die "$cluster is not running: ./om start $cluster"
+  case "$kind" in
+    "") pbm_exec "$node" status -s backups; return ;;
+    filesystem)
+      pbm_exec "$node" config --set storage.type=filesystem --set storage.filesystem.path=/var/lib/pbm >/dev/null \
+        || die "PBM refused the filesystem storage" ;;
+    s3)
+      # The node's compose environment holds the store's address and key.
+      docker exec -i "$node" bash -c '
+        set -a; . /run/container.env; . /etc/default/pbm-agent; set +a
+        exec pbm config --set storage.type=s3 --set "storage.s3.endpointUrl=$PBM_S3_ENDPOINT" \
+          --set "storage.s3.bucket=${PBM_S3_BUCKET:-pbm}" --set "storage.s3.prefix=${REPLSET:-standalone}" \
+          --set "storage.s3.region=${PBM_S3_REGION:-us-east-1}" --set storage.s3.forcePathStyle=true \
+          --set "storage.s3.credentials.access-key-id=$PBM_S3_ACCESS_KEY" \
+          --set "storage.s3.credentials.secret-access-key=$PBM_S3_SECRET_KEY"' >/dev/null \
+        || die "PBM refused the S3 storage" ;;
+    *) die "unknown storage '$kind': s3 or filesystem" ;;
+  esac
+  pbm_exec "$node" config --force-resync >/dev/null || warn "the resync did not start; run: ./om pbm storage $cluster"
+  ok "$cluster: PBM storage is $kind; the backup list resyncs from it in the background"
+  pbm_exec "$node" status -s backups
+}
+
+cmd_pbm() {
+  local sub="${1:-}"; shift || true
+  case "$sub" in
+    storage) pbm_cmd_storage "$@" ;;
+    *) die "usage: ./om pbm storage <cluster> [s3|filesystem]" ;;
   esac
 }
 
@@ -4695,6 +4757,7 @@ main() {
     pmm-inventory) cmd_pmm_inventory "$@" ;;
     reset)   cmd_reset "$@" ;;
     lease)   cmd_lease "$@" ;;
+    pbm)     cmd_pbm "$@" ;;
     chaos)   cmd_chaos "$@" ;;
     doctor)  cmd_doctor ;;
     ""|-h|--help|help) usage ;;

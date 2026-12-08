@@ -206,7 +206,8 @@ try:
     st = json.load(sys.stdin).get("storage") or {}
 except ValueError:
     st = {}
-print(st.get("type", ""), (st.get("s3") or {}).get("endpointUrl", ""))' || true)"
+t = st.get("type", "")
+print(t, (st.get("s3") or {}).get("endpointUrl", "") if t == "s3" else "")' || true)"
     case "$current" in
         "" | " " | "s3 http://psmdb-minio:"*) ;;
         *) log "PBM already has a store ($current); leaving its config"; return 0 ;;

@@ -295,6 +295,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - replicaset-single-node00-data:/var/lib/mongo
+      - replicaset-single-pbm:/var/lib/pbm
     environment:
       <<: *node-env
       MONGO_PORT: "27017"
@@ -316,6 +317,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - replicaset-cluster-node00-data:/var/lib/mongo
+      - replicaset-cluster-pbm:/var/lib/pbm
     environment:
       <<: *replicaset-cluster-env
       RS_BOOTSTRAP: "1"
@@ -330,6 +332,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - replicaset-cluster-node01-data:/var/lib/mongo
+      - replicaset-cluster-pbm:/var/lib/pbm
     environment: *replicaset-cluster-env
 
   replicaset-cluster-node02:
@@ -342,6 +345,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - replicaset-cluster-node02-data:/var/lib/mongo
+      - replicaset-cluster-pbm:/var/lib/pbm
     environment: *replicaset-cluster-env
 
   # ── profile: sharded-cluster ──────────────────────────────────────────────
@@ -358,6 +362,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-cfg00-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment:
       <<: *sharded-cluster-cfg-env
       RS_BOOTSTRAP: "1"
@@ -372,6 +377,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-cfg01-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment: *sharded-cluster-cfg-env
 
   sharded-cluster-cfg02:
@@ -384,6 +390,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-cfg02-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment: *sharded-cluster-cfg-env
 
   sharded-cluster-shard00svr0:
@@ -396,6 +403,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-shard00svr0-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment:
       <<: *sharded-cluster-shard00-env
       RS_BOOTSTRAP: "1"
@@ -410,6 +418,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-shard00svr1-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment: *sharded-cluster-shard00-env
 
   # An arbiter holds no data, so PBM has nothing to agent for.
@@ -437,6 +446,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-shard01svr0-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment:
       <<: *sharded-cluster-shard01-env
       RS_BOOTSTRAP: "1"
@@ -451,6 +461,7 @@ services:
       - *cgroup-mount
       - *agent-state-mount
       - sharded-cluster-shard01svr1-data:/var/lib/mongo
+      - sharded-cluster-pbm:/var/lib/pbm
     environment: *sharded-cluster-shard01-env
 
   sharded-cluster-shard01arb0:
@@ -710,6 +721,11 @@ volumes:
   # PMM's own /srv, so the two forget each other in the same breath.
   agent-state:
   s3-data:
+  # PBM's filesystem storage, one per cluster, mounted at /var/lib/pbm on every member
+  # that runs pbm-agent: ./om pbm storage <cluster> filesystem points PBM at it.
+  replicaset-single-pbm:
+  replicaset-cluster-pbm:
+  sharded-cluster-pbm:
   standalone-node00-data:
   replicaset-single-node00-data:
   replicaset-cluster-node00-data:
