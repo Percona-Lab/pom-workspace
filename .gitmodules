@@ -5,4 +5,4 @@
 [submodule "SEP"]
 	path = SEP
 	url = git@github.com:percona/pmm-extensions.git
-	branch = main
+	branch = PMM-16042-refuse-forwarded-internal-token
