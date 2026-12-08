@@ -193,10 +193,24 @@ create_pbm_user() {
     log "PBM user ${PBM_MONGO_USER} ready"
 }
 
-# PBM keeps its config in the database, so this only needs to run once per set —
-# on whichever member bootstraps it.
+# PBM keeps its config in the database, so this runs on whichever member bootstraps
+# the set, at every start. It writes the sandbox's store only while PBM has no storage
+# or still points at the retired psmdb-minio, so a config a test or OM wrote survives.
 configure_pbm_store() {
     [ -n "${PBM_S3_ENDPOINT:-}" ] || { log "no PBM store configured; skipping"; return 0; }
+    local uri="mongodb://${PBM_MONGO_USER}:${PBM_MONGO_PASSWORD}@127.0.0.1:${MONGO_PORT}/?authSource=admin"
+    local current
+    current="$(PBM_MONGODB_URI="$uri" pbm config --out=json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    st = json.load(sys.stdin).get("storage") or {}
+except ValueError:
+    st = {}
+print(st.get("type", ""), (st.get("s3") or {}).get("endpointUrl", ""))' || true)"
+    case "$current" in
+        "" | " " | "s3 http://psmdb-minio:"*) ;;
+        *) log "PBM already has a store ($current); leaving its config"; return 0 ;;
+    esac
     local conf=/tmp/pbm-store.yaml
     cat > "$conf" <<EOF
 storage:
@@ -211,8 +225,7 @@ storage:
       access-key-id: ${PBM_S3_ACCESS_KEY:?}
       secret-access-key: ${PBM_S3_SECRET_KEY:?}
 EOF
-    PBM_MONGODB_URI="mongodb://${PBM_MONGO_USER}:${PBM_MONGO_PASSWORD}@127.0.0.1:${MONGO_PORT}/?authSource=admin" \
-        pbm config --file "$conf" >&2 || log "pbm config failed (non-fatal); check the store"
+    PBM_MONGODB_URI="$uri" pbm config --file "$conf" >&2 || log "pbm config failed (non-fatal); check the store"
     log "PBM store configured"
 }
 
