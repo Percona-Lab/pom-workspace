@@ -685,6 +685,41 @@ bootstrap_beat_schema() {
   fi
 }
 
+# The Celery worker keeps its state (revoked task ids) in a shelve file,
+# CELERY.WORKER_STATE_DB, in whatever dbm format the venv's Python picks. A file an
+# older venv wrote can be one the current Python cannot open: uv's Python 3.14 has
+# no dbm.gnu, so after the 3.12 to 3.14 venv switch the worker died at start on the
+# GNU file 3.12 had left. uvicorn stayed up, sweeps sat "running" 0/N, and the
+# error was only in the log. Such a file moves to STATE_DIR/set-aside, out of the
+# SEP checkout; the worker then starts a fresh one, losing only revoked ids, which a
+# new worker has no use for.
+sep_worker_state_check() {
+  [[ -x "$SEP_DIR/venv/bin/python" ]] || return 0
+  local out path reason f aside moved=()
+  out="$(cd "$SEP_DIR" && "$SEP_DIR/venv/bin/python" - 2>/dev/null <<'PY2'
+import dbm, os
+from app.core.config import settings
+path = os.path.abspath(str(settings.CELERY.worker_state_db))
+if dbm.whichdb(path) is not None:
+    try:
+        dbm.open(path, "r").close()
+    except Exception as e:
+        print(path)
+        print(e)
+PY2
+)" || return 0
+  [[ -n "$out" ]] || return 0
+  { read -r path; read -r reason; } <<<"$out"
+  aside="$STATE_DIR/set-aside/celery-worker-state-$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$aside"
+  for f in "$path" "$path"-shm "$path"-wal "$path".db "$path".dir "$path".pag "$path".dat "$path".bak; do
+    [[ -e "$f" ]] || continue
+    mv "$f" "$aside/" && moved+=("${f##*/}")
+  done
+  warn "the Celery worker could not open its state file $path ($reason)"
+  dim "moved ${moved[*]} to $aside; the worker starts a fresh one"
+}
+
 # ---------------------------------------------------------------------------
 # doctor
 # ---------------------------------------------------------------------------
@@ -1587,6 +1622,7 @@ start_sep_backend() {
   if port_busy "$SEP_BACKEND_PORT" && ! read_pid sep-backend >/dev/null; then
     die "port $SEP_BACKEND_PORT is already in use by something om did not start"
   fi
+  [[ "${SEP_CELERY:-1}" == "0" ]] || sep_worker_state_check
   start_native sep-backend "$SEP_DIR" make dev-backend "${make_args[@]}"
   # Cold start is slow: poetry-installed imports, the app registry, and the beat
   # model init all happen before uvicorn binds. Measured ~15s warm, longer cold.
