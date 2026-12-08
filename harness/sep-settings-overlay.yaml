@@ -17,6 +17,18 @@
 # Nothing here is needed for a CI-built image.
 
 development:
+  # SEP's default list (localhost, 127.0.0.1, host.docker.internal) answers 400
+  # "Invalid host header" to every request PMM's nginx forwards from a browser
+  # that reached PMM by any other name, because the location passes the browser's
+  # Host through verbatim: a CHAOS host browsed by its IP, or by its DNS name.
+  # The side-car sets "*" for the same reason (sidecar/settings.yaml: "PMM's
+  # public address is deployment-specific"), and this stack is that topology with
+  # SEP on the host. The cost is the DNS-rebinding guard on the directly
+  # published :8000 (UVICORN_HOST below); a rebound page carries none of PMM's
+  # cookies or tokens, so it reaches only what SEP serves unauthenticated.
+  ALLOWED_HOSTS:
+    - "*"
+
   PMM:
     ANNOTATIONS_ENABLED: true
 
@@ -84,9 +96,10 @@ development:
       # as on before anyone touches Settings; PMM overwrites it either way.
       # Testing convenience only - never change #1437's own shipped default for this.
       ENABLED: true
-    # The default 127.0.0.1 is unreachable from the PMM container, which proxies
-    # /sep to host.docker.internal. Same exposure as the PMM devcontainer's own
-    # published 8443 - a dev box, not a shared host.
+    # The default 127.0.0.1 is unreachable from the PMM container, which reaches
+    # SEP at host.docker.internal (pmm-managed) and at the bridge gateway IP
+    # (nginx, see pmm_extensions_address in om). Same exposure as the PMM
+    # devcontainer's own published 8443 - a dev box, not a shared host.
     UVICORN_HOST: "0.0.0.0"
 
   AUTH:
