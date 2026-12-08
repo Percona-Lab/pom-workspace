@@ -1,8 +1,8 @@
 [submodule "pmm"]
 	path = pmm
 	url = git@github.com:percona/pmm.git
-	branch = main
+	branch = PMM-15859-full-stack
 [submodule "SEP"]
 	path = SEP
 	url = git@github.com:percona/pmm-extensions.git
-	branch = main
+	branch = PMM-15859-full-stack
