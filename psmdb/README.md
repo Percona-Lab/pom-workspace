@@ -190,6 +190,13 @@ restarts the agents. It refuses while a backup or restore runs and lasts until t
 containers are recreated. With no version it lists each member's release and the
 ones the repo offers (2.6.0 and later for this image's Ubuntu 24.04).
 
+**Checking PBM works.** `./om verify pbm [<cluster>]` runs on each running replica set:
+the agents and storage, then a logical backup, a restore checked by dbHash, a delete
+and a resync from storage, one PASS/FAIL line each. Its test data lives in the
+`om_verify_pbm` database, but the restore is a full one and rewrites the whole set, so
+the command takes the lease. It works on every release `./om pbm use` installs and on
+both storages.
+
 ---
 
 ## 6. Known rough edges

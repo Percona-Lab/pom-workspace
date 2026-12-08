@@ -66,6 +66,11 @@
 #   ./om verify pin         PASS/FAIL: pmm/ and SEP/ at the recorded pin, the pin
 #                           branch not moved since; reports dirty trees and the
 #                           workspace and pmm-qa (PMM_QA_DIR) commits
+#   ./om verify pbm [<cluster>]
+#                           PASS/FAIL: on each running replica set, PBM's agents
+#                           and storage, then a logical backup, a restore checked
+#                           by dbHash, a delete and a resync from storage. The
+#                           restore rewrites the set's data, so it takes the lease
 #   ./om pbm storage <cluster> [s3|filesystem]
 #                           where the cluster's PBM keeps backups: the S3 store
 #                           (psmdb-s3, the default) or the cluster's own volume at
@@ -4129,6 +4134,7 @@ lease_check_command() { # cmd args...
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
     pin) if [[ "${1:-}" == use ]]; then lease_guard take "$what"; fi ;;
+    verify) if [[ "${1:-}" == pbm ]]; then lease_guard take "$what"; fi ;;
     pbm)
       case "${1:-}" in
         storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
@@ -4444,11 +4450,55 @@ verify_pin() {
   else vinfo pmm-qa "not checked out (PMM_QA_DIR)"; fi
 }
 
+# A logical backup, restore, delete and resync on each running replica set, by
+# tools/verify-pbm.sh inside its PBM member. The restore rewrites the set's data.
+verify_pbm() { # [cluster]
+  local c node out level name text ended
+  local -a clusters=()
+  if [[ -n "${1:-}" ]]; then
+    clusters=("$1")
+  else
+    for c in replicaset-single replicaset-cluster; do
+      if [[ "$(docker inspect -f '{{.State.Running}}' "$c-node00" 2>/dev/null)" == true ]]; then clusters+=("$c"); fi
+    done
+  fi
+  if (( ${#clusters[@]} == 0 )); then
+    vfail pbm "no replica set is running: ./om start replicaset-cluster"
+    return 0
+  fi
+  for c in "${clusters[@]}"; do
+    case "$c" in
+      replicaset-single|replicaset-cluster) ;;
+      sharded-cluster) vwarn "$c" "not covered yet: verify pbm runs on replica sets"; continue ;;
+      *) node="$(pbm_node "$c")" ;;
+    esac
+    node="$(pbm_node "$c")"
+    vinfo cluster "$c, run on $node"
+    docker cp "$ROOT/tools/verify-pbm.sh" "$node:/tmp/om-verify-pbm.sh" >/dev/null \
+      || { vfail "$c" "could not copy the check into $node"; continue; }
+    out="$(docker exec "$node" bash /tmp/om-verify-pbm.sh </dev/null 2>&1 || true)"
+    ended=0
+    while read -r level name text; do
+      case "$level" in
+        PASS) vpass "$name" "$text" ;;
+        FAIL) vfail "$name" "$text" ;;
+        WARN) vwarn "$name" "$text" ;;
+        info) vinfo "$name" "$text" ;;
+        END)  ended=1 ;;
+      esac
+    done <<<"$out"
+    if (( ! ended )); then
+      vfail "$c" "the check stopped early: $(grep -v '^\(PASS\|FAIL\|WARN\|info\) ' <<<"$out" | tail -n 1)"
+    fi
+  done
+}
+
 cmd_verify() {
   local check="${1:-}"; shift || true
   case "$check" in
     pin) info "verify pin"; verify_pin ;;
-    *) die "usage: ./om verify pin" ;;
+    pbm) info "verify pbm"; verify_pbm "$@" ;;
+    *) die "usage: ./om verify pin | pbm [<cluster>]" ;;
   esac
   if (( VERIFY_FAILS > 0 )); then
     err "verify $check: FAIL ($VERIFY_FAILS)"
