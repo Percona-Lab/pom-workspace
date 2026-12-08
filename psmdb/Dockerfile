@@ -295,6 +295,15 @@ RUN mkdir -p /etc/systemd/system/multi-user.target.wants \
 COPY scripts/ /srv/scripts/
 RUN chmod +x /srv/scripts/*.sh
 
+# Rocky ships /etc/shadow and /etc/gshadow as mode 0000, which even root reads only
+# through CAP_DAC_OVERRIDE. The Docker host's AppArmor profile for unix_chkpwd
+# (Ubuntu 24.04's apparmor package) attaches by path inside these nodes, since
+# compose runs them apparmor:unconfined, and it withholds that capability. So
+# pam_unix could not read shadow, and every sudo, root's or a NOPASSWD user's,
+# failed: every Rocky install stopped at pre_check. 0400 is still root-only and
+# needs no capability; useradd keeps the mode. Ubuntu's 0640 root:shadow is fine.
+RUN if [ "${BASE_OS}" = "rocky" ]; then chmod 0400 /etc/shadow /etc/gshadow; fi
+
 EXPOSE 27017 27018 27019
 # systemd's clean-shutdown signal, so `docker stop` (and compose's `down`) ask
 # it to shut down properly - stopping every enabled unit in dependency order -
