@@ -124,20 +124,25 @@ cd openmanager
 only needed if you want them checked out before reading anything else. Section 4 is what
 bootstrap does.
 
-Both submodules are pinned to specific commits on their integration branches:
+On `main` both submodules are pinned to a commit on their product `main`:
 
 ```
-pmm  → git@github.com:percona/pmm.git   @ PMM-15326-pom-inventory
-SEP  → git@github.com:percona/SEP.git   @ PMM-15326-pom-inventory
+pmm  → git@github.com:percona/pmm.git              @ main
+SEP  → git@github.com:percona/pmm-extensions.git   @ main
 ```
+
+Any other combination - an epic's branches, a PR under test, a weekly bundle - is a
+pin branch: `main` plus one commit that moves only the submodule pointers (and, when
+needed, `harness/release/versions.env`). Pins point only at commits on percona/*, since
+`git submodule update` fetches from the URLs above.
 
 They check out **detached** at the pinned commit, which is what you want for a
-reproducible setup. Check the branch out explicitly only if you intend to commit inside
+reproducible setup. Check a branch out explicitly only if you intend to commit inside
 one:
 
 ```bash
-(cd pmm && git checkout PMM-15326-pom-inventory)
-(cd SEP && git checkout PMM-15326-pom-inventory)
+(cd pmm && git checkout main)
+(cd SEP && git checkout main)
 ```
 
 > **Already had a clone before 2026-08-19?** The URLs above used to name personal forks,

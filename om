@@ -1213,7 +1213,7 @@ ensure_submodules() {
   [[ -f "$PMM_DIR/.env.dev.example" && -f "$SEP_DIR/settings.yaml" ]] && return 0
   info "submodules: pmm/ and SEP/ are not checked out"
   ( cd "$ROOT" && git submodule update --init ) \
-    || die "git submodule update --init failed - check your access to percona/pmm and percona/SEP"
+    || die "git submodule update --init failed - check your access to percona/pmm and percona/pmm-extensions"
   ok "submodules initialised"
 
   # main() renders the settings file before dispatching to any command, and on a
