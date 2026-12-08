@@ -197,6 +197,14 @@ and a resync from storage, one PASS/FAIL line each. Its test data lives in the
 the command takes the lease. It works on every release `./om pbm use` installs and on
 both storages.
 
+**Recording PBM's output.** `./om pbm fixtures <cluster> [<version>...|all]` records,
+per PBM release, the JSON of the `pbm` commands the backup design's host steps run, in
+the states the server has to parse: idle, a backup and a restore running and done, a
+cancelled backup, a delete, a resync and an unreachable storage. Each release gets a
+directory with one file per command and `manifest.tsv` (exit code, bytes, command);
+`sizes.tsv` covers all of them. Credentials are redacted. The cluster ends on the
+release it started on.
+
 ---
 
 ## 6. Known rough edges

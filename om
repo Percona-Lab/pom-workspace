@@ -81,6 +81,12 @@
 #                           restart the agents, until the containers are recreated;
 #                           psmdb/Dockerfile's PBM_VERSION pins the image's release.
 #                           Without a version it lists each member's and the repo's.
+#   ./om pbm fixtures <cluster> [<version>...|all] [--out <dir>]
+#                           record, per PBM release, the JSON of the pbm commands
+#                           the backup design's host steps run (idle, backup and
+#                           restore running and done, cancel, delete, resync,
+#                           storage unreachable), credentials redacted, with exit
+#                           codes and sizes; into ~/.local/state/om/pbm-fixtures/<cluster>
 #   ./om chaos [sub]        test VMs on Percona's CHAOS cloud: list [--json],
 #                           show <host>, create <hostname> [--pin <pin>] [--days 14]
 #                           [--os/--vcpu/--memory/--disk], extend <host> [--days N
@@ -4138,6 +4144,7 @@ lease_check_command() { # cmd args...
     pbm)
       case "${1:-}" in
         storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
+        fixtures) if [[ $# -ge 2 ]]; then lease_guard take "$what"; fi ;;
       esac
       ;;
     inventory)
@@ -4677,12 +4684,67 @@ pbm_cmd_use() { # cluster [version]
     || dim "until the containers are recreated, which brings back the image's PBM $(pbm_pin)"
 }
 
+# Records what the backup design's host steps would read from each PBM release:
+# tools/pbm-fixtures.sh runs inside the set's PBM member once per release, and its
+# files come back to <out>/<version>/, with sizes.tsv across all of them.
+pbm_cmd_fixtures() { # cluster [<version>...|all] [--out <dir>]
+  local cluster="${1:-}" out="" node orig v f files biggest
+  local -a versions=()
+  [[ -n "$cluster" ]] || die "usage: ./om pbm fixtures <cluster> [<version>...|all] [--out <dir>]"
+  shift
+  while (( $# )); do
+    case "$1" in
+      --out) out="${2:?--out needs a directory}"; shift 2 ;;
+      *) versions+=("$1"); shift ;;
+    esac
+  done
+  case "$cluster" in
+    replicaset-single|replicaset-cluster) ;;
+    *) pbm_node "$cluster" >/dev/null; die "fixtures are recorded on a replica set" ;;
+  esac
+  node="$(pbm_node "$cluster")"
+  [[ "$(docker inspect -f '{{.State.Running}}' "$node" 2>/dev/null)" == true ]] \
+    || die "$cluster is not running: ./om start $cluster"
+  out="${out:-$STATE_DIR/pbm-fixtures/$cluster}"
+  orig="$(pbm_installed "$node")"
+  if (( ${#versions[@]} == 0 )); then versions=("$orig"); fi
+  if [[ "${versions[*]}" == all ]]; then
+    mapfile -t versions < <(pbm_repo_versions "$node" | sort -V)
+    (( ${#versions[@]} > 0 )) || die "$node could not read the PBM repo"
+  fi
+  mkdir -p "$out"
+  for v in "${versions[@]}"; do
+    if [[ "$(pbm_installed "$node")" != "$v" ]]; then pbm_cmd_use "$cluster" "$v"; fi
+    info "PBM $v: recording on $cluster"
+    docker cp "$ROOT/tools/pbm-fixtures.sh" "$node:/tmp/om-pbm-fixtures.sh" >/dev/null
+    if ! docker exec "$node" bash /tmp/om-pbm-fixtures.sh </dev/null >/dev/null 2>"$out/$v.log"; then
+      warn "PBM $v: the recording stopped early, see $out/$v.log"
+    fi
+    rm -rf "${out:?}/$v"
+    docker cp "$node:/tmp/om-fixtures/$v" "$out/$v" >/dev/null || { warn "PBM $v: nothing recorded"; continue; }
+    if [[ -s "$out/$v.log" ]]; then warn "PBM $v: $(head -n 1 "$out/$v.log") (all of it in $out/$v.log)"
+    else rm -f "$out/$v.log"; fi
+    files="$(( $(wc -l < "$out/$v/manifest.tsv") - 1 ))"
+    biggest="$(tail -n +2 "$out/$v/manifest.tsv" | sort -t$'\t' -k3,3n | tail -n 1 | cut -f1,3 | tr '\t' ' ')"
+    ok "PBM $v: $files outputs in $out/$v, the largest $biggest bytes"
+  done
+  {
+    printf 'version\tfile\texit\tbytes\n'
+    for f in "$out"/*/manifest.tsv; do
+      tail -n +2 "$f" | awk -F'\t' -v v="$(basename "$(dirname "$f")")" '{ print v "\t" $1 "\t" $2 "\t" $3 }'
+    done
+  } > "$out/sizes.tsv"
+  dim "sizes across releases: $out/sizes.tsv"
+  if [[ -n "$orig" && "$(pbm_installed "$node")" != "$orig" ]]; then pbm_cmd_use "$cluster" "$orig"; fi
+}
+
 cmd_pbm() {
   local sub="${1:-}"; shift || true
   case "$sub" in
     storage) pbm_cmd_storage "$@" ;;
     use) pbm_cmd_use "$@" ;;
-    *) die "usage: ./om pbm storage <cluster> [s3|filesystem] | use <cluster> [<version>]" ;;
+    fixtures) pbm_cmd_fixtures "$@" ;;
+    *) die "usage: ./om pbm storage <cluster> [s3|filesystem] | use <cluster> [<version>] | fixtures <cluster> [<version>...|all]" ;;
   esac
 }
 
