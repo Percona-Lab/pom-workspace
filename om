@@ -56,6 +56,16 @@
 #   ./om lease [sub]        who holds this host's stack: show [--check], take,
 #                           renew, release, steal --reason <why>, log [n];
 #                           [--for 4h] [--name <name>] [--purpose <text>]
+#   ./om pin [show|list]    the pin this host's stack runs: a pom-workspace branch
+#                           (pin/<name>, main, a work week) whose commit fixes the
+#                           pmm and SEP gitlinks; list shows the ones upstream
+#   ./om pin use <name>     check pmm/ and SEP/ out at <name>'s (or pin/<name>'s)
+#                           gitlinks and record it; refuses commits that are on no
+#                           percona branch, and dirty trees it would move.
+#                           use --local records unpinned trees instead
+#   ./om verify pin         PASS/FAIL: pmm/ and SEP/ at the recorded pin, the pin
+#                           branch not moved since; reports dirty trees and the
+#                           workspace and pmm-qa (PMM_QA_DIR) commits
 #   ./om pbm storage <cluster> [s3|filesystem]
 #                           where the cluster's PBM keeps backups: the S3 store
 #                           (psmdb-s3, the default) or the cluster's own volume at
@@ -4027,6 +4037,17 @@ lease_note() { # action detail
   printf '%s\n' "${line//[$'\n\r']/ }" >> "$LEASE_LOG"
 }
 
+# Rewrites the caller's own lease unchanged but for its pin= line, after `./om pin use`.
+lease_refresh() {
+  lease_lock
+  lease_load
+  if [[ "$L_state" == mine ]]; then
+    lease_write "$L_holder" "$L_name" "$L_purpose" "$L_since" "$L_expires" "$L_for"
+    lease_note pin "$(lease_pin)"
+  fi
+  lease_unlock
+}
+
 # Serialises every read-decide-write of the record, so two sessions starting at once
 # cannot both see it free.
 lease_lock()   { mkdir -p "$STATE_DIR"; exec 9>"$STATE_DIR/lease.lock"; flock -x 9; }
@@ -4107,6 +4128,7 @@ lease_check_command() { # cmd args...
     bootstrap|setup|env|start|restart|reregister|build) lease_guard take "$what" ;;
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
+    pin) if [[ "${1:-}" == use ]]; then lease_guard take "$what"; fi ;;
     pbm)
       case "${1:-}" in
         storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
@@ -4231,6 +4253,208 @@ cmd_lease() {
       ;;
     *) die "$LEASE_USAGE" ;;
   esac
+}
+
+# ---------------------------------------------------------------------------
+# pin: the pmm and SEP commits this host's stack runs
+# ---------------------------------------------------------------------------
+
+# A pin is a pom-workspace branch, pin/<name>, main or a work week, whose commit
+# fixes the pmm and SEP gitlinks. Which one the stack runs is host state, like the
+# lease, which records it; only pmm/ and SEP/ move, the workspace checkout stays.
+PIN_FILE="$STATE_DIR/pin"
+PIN_WS_RE='[:/]percona-lab/pom-workspace(\.git)?$'
+PIN_PMM_RE='[:/]percona/pmm(\.git)?$'
+PIN_SEP_RE='[:/]percona/(pmm-extensions|sep)(\.git)?$'
+
+pin_remote() { # dir url-regex -> the remote whose fetch URL matches, any case
+  git -C "$1" remote -v 2>/dev/null \
+    | PIN_RE="$2" awk '$3 == "(fetch)" && tolower($2) ~ ENVIRON["PIN_RE"] { print $1; exit }'
+}
+
+pin_field() { # key -> its value in the pin file
+  if [[ -f "$PIN_FILE" ]]; then sed -n "s/^$1=//p" "$PIN_FILE" | head -n 1; fi
+}
+
+pin_dir() { case "$1" in pmm) echo "$PMM_DIR" ;; SEP) echo "$SEP_DIR" ;; esac; }
+pin_re()  { case "$1" in pmm) echo "$PIN_PMM_RE" ;; SEP) echo "$PIN_SEP_RE" ;; esac; }
+pin_repo() { case "$1" in pmm) echo percona/pmm ;; SEP) echo percona/pmm-extensions ;; esac; }
+
+pin_fetch() { # name -> "<branch> <commit>", for <name> or pin/<name> on pom-workspace
+  local remote b
+  remote="$(pin_remote "$ROOT" "$PIN_WS_RE")"
+  [[ -n "$remote" ]] || { err "no remote of $ROOT points at Percona-Lab/pom-workspace"; return 1; }
+  for b in "$1" "pin/$1"; do
+    if git -C "$ROOT" fetch -q "$remote" "+refs/heads/$b:refs/remotes/$remote/$b" 2>/dev/null; then
+      echo "$b $(git -C "$ROOT" rev-parse "refs/remotes/$remote/$b")"
+      return 0
+    fi
+  done
+  return 1
+}
+
+pin_gitlink() { # commit path -> the submodule commit it records
+  git -C "$ROOT" ls-tree "$1" "$2" | awk '$2 == "commit" { print $3 }'
+}
+
+# Pins take commits from the percona repos only, so any host can check them out.
+pin_reachable() { # pmm|SEP sha [fetch]
+  local dir re remote
+  dir="$(pin_dir "$1")" re="$(pin_re "$1")"
+  remote="$(pin_remote "$dir" "$re")"
+  [[ -n "$remote" ]] || return 1
+  git -C "$dir" cat-file -e "$2^{commit}" 2>/dev/null || git -C "$dir" fetch -q "$remote" "$2" 2>/dev/null || return 1
+  [[ -n "$(git -C "$dir" branch -r --contains "$2" --list "$remote/*" 2>/dev/null | head -n 1)" ]] && return 0
+  [[ "${3:-}" == fetch ]] && git -C "$dir" fetch -q "$remote" 2>/dev/null || return 1
+  [[ -n "$(git -C "$dir" branch -r --contains "$2" --list "$remote/*" 2>/dev/null | head -n 1)" ]]
+}
+
+pin_dirty() { # pmm|SEP -> how many tracked files differ from HEAD
+  git -C "$(pin_dir "$1")" status --porcelain --untracked-files=no 2>/dev/null | wc -l
+}
+
+pin_record() { # name branch commit pmm sep
+  mkdir -p "$STATE_DIR"
+  printf '%s\nbranch=%s\ncommit=%s\npmm=%s\nSEP=%s\ncheckout=%s\nat=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" "$ROOT" "$(date -u +%FT%TZ)" > "$PIN_FILE.tmp.$$"
+  mv -f "$PIN_FILE.tmp.$$" "$PIN_FILE"
+  lease_refresh
+}
+
+pin_cmd_use() { # name | --local
+  local name="${1:-}" branch commit d sha moved=0
+  local -A want=()
+  [[ -n "$name" ]] || die "usage: ./om pin use <name> | --local"
+  [[ -e "$PMM_DIR/.git" && -e "$SEP_DIR/.git" ]] \
+    || die "pmm/ and SEP/ are not checked out: git submodule update --init"
+  if [[ "$name" == --local ]]; then
+    pin_record local "" "" "$(git -C "$PMM_DIR" rev-parse HEAD)" "$(git -C "$SEP_DIR" rev-parse HEAD)"
+    ok "pin: local - pmm/ and SEP/ stay as they are, and reports say they are unpinned"
+    return 0
+  fi
+  read -r branch commit < <(pin_fetch "$name") \
+    || die "no branch $name or pin/$name on pom-workspace (or the fetch failed): ./om pin list"
+  info "pin: $branch at ${commit:0:10}"
+  for d in pmm SEP; do
+    want[$d]="$(pin_gitlink "$commit" "$d")"
+    [[ -n "${want[$d]}" ]] || die "$branch records no $d commit"
+    pin_reachable "$d" "${want[$d]}" fetch \
+      || die "$branch's $d commit ${want[$d]:0:10} is on no branch of $(pin_repo "$d"): pins take commits from there only"
+    sha="$(git -C "$(pin_dir "$d")" rev-parse HEAD)"
+    if [[ "$sha" != "${want[$d]}" ]] && (( $(pin_dirty "$d") > 0 )); then
+      die "$d/ has uncommitted changes: commit or stash them, or keep them with ./om pin use --local"
+    fi
+  done
+  for d in pmm SEP; do
+    sha="$(git -C "$(pin_dir "$d")" rev-parse HEAD)"
+    if [[ "$sha" == "${want[$d]}" ]]; then
+      ok "$d: ${sha:0:10}, already the pin's"
+      continue
+    fi
+    git -C "$(pin_dir "$d")" checkout -q --detach "${want[$d]}" \
+      || die "could not check out ${want[$d]:0:10} in $d/"
+    moved=1
+    ok "$d: ${sha:0:10} -> ${want[$d]:0:10} $(git -C "$(pin_dir "$d")" log -1 --format=%s | cut -c1-60)"
+  done
+  pin_record "$branch" "$branch" "$commit" "${want[pmm]}" "${want[SEP]}"
+  ok "pin: recorded $branch for this host's stack"
+  if (( moved )); then dim "what already runs keeps the old code until: ./om start pmm && ./om restart sep-backend"; fi
+}
+
+pin_cmd_show() {
+  if [[ ! -f "$PIN_FILE" ]]; then
+    dim "no pin recorded: ./om pin use <name>, or --local for unpinned trees"
+    return 0
+  fi
+  info "pin: $(lease_pin)"
+  local k
+  for k in commit pmm SEP checkout at; do
+    if [[ -n "$(pin_field "$k")" ]]; then printf '  %-9s %s\n' "$k" "$(pin_field "$k")"; fi
+  done
+}
+
+pin_cmd_list() {
+  local remote
+  remote="$(pin_remote "$ROOT" "$PIN_WS_RE")"
+  [[ -n "$remote" ]] || die "no remote of $ROOT points at Percona-Lab/pom-workspace"
+  git -C "$ROOT" ls-remote --heads "$remote" main 'pin/*' 'PMM-15299-work-week-*' \
+    | awk '{ sub("refs/heads/", "", $2); printf "  %-34s %s\n", $2, substr($1, 1, 10) }'
+}
+
+cmd_pin() {
+  local sub="${1:-show}"; shift || true
+  case "$sub" in
+    show) pin_cmd_show ;;
+    list) pin_cmd_list ;;
+    use)  pin_cmd_use "$@" ;;
+    *) die "usage: ./om pin [show] | list | use <name> | use --local" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# verify: checks with one PASS/FAIL format, for people, agents and test reports
+# ---------------------------------------------------------------------------
+
+VERIFY_FAILS=0
+verify_line() { printf '  %s%-4s%s %-10s %s\n' "$2" "$1" "$C_RESET" "$3" "$4"; } # level colour name text
+vpass() { verify_line PASS "$C_GREEN" "$1" "$2"; }
+vfail() { verify_line FAIL "$C_RED" "$1" "$2"; VERIFY_FAILS=$(( VERIFY_FAILS + 1 )); }
+vwarn() { verify_line WARN "$C_YELLOW" "$1" "$2"; }
+vinfo() { verify_line info "$C_DIM" "$1" "$2"; }
+
+# The running pmm/ and SEP/ against the recorded pin, and the pin against its branch.
+verify_pin() {
+  local name commit now d sha want n
+  name="$(lease_pin)"
+  if [[ -z "$name" ]]; then
+    vfail pin "none recorded: ./om pin use <name>, or --local for unpinned trees"
+    return 0
+  fi
+  if [[ "$(pin_field checkout)" != "$ROOT" ]]; then
+    vwarn checkout "recorded for $(pin_field checkout), this is $ROOT"
+  fi
+  commit="$(pin_field commit)"
+  if [[ "$name" == local ]]; then
+    vinfo pin "local: pmm/ and SEP/ are unpinned working trees"
+  elif now="$(pin_fetch "$(pin_field branch)")"; then
+    now="${now#* }"
+    if [[ "$now" == "$commit" ]]; then vpass pin "$name at ${commit:0:10}"
+    else vfail pin "$name moved from ${commit:0:10} to ${now:0:10}: ./om pin use $name"; fi
+  else
+    vwarn pin "$name at ${commit:0:10}; could not fetch the branch to compare"
+  fi
+  for d in pmm SEP; do
+    sha="$(git -C "$(pin_dir "$d")" rev-parse HEAD 2>/dev/null || true)"
+    want="$(pin_field "$d")"
+    if [[ "$name" == local ]]; then
+      vinfo "$d" "${sha:0:10} $(git -C "$(pin_dir "$d")" log -1 --format=%s 2>/dev/null | cut -c1-60)"
+    elif [[ "$sha" != "$want" ]]; then
+      vfail "$d" "HEAD ${sha:0:10}, the pin has ${want:0:10}"
+    elif pin_reachable "$d" "$sha"; then
+      vpass "$d" "${sha:0:10}, the pin's, on $(pin_repo "$d")"
+    else
+      vfail "$d" "${sha:0:10} is on no branch of $(pin_repo "$d") here"
+    fi
+    n="$(pin_dirty "$d")"
+    if (( n > 0 )); then vwarn "$d" "$n tracked file(s) differ from HEAD"; fi
+  done
+  vinfo workspace "$(git -C "$ROOT" log -1 --format='%h %s' | cut -c1-70)"
+  local qa="${PMM_QA_DIR:-$ROOT/pmm-qa}"
+  if [[ -e "$qa/.git" ]]; then vinfo pmm-qa "$(git -C "$qa" log -1 --format='%h %s' | cut -c1-70)"
+  else vinfo pmm-qa "not checked out (PMM_QA_DIR)"; fi
+}
+
+cmd_verify() {
+  local check="${1:-}"; shift || true
+  case "$check" in
+    pin) info "verify pin"; verify_pin ;;
+    *) die "usage: ./om verify pin" ;;
+  esac
+  if (( VERIFY_FAILS > 0 )); then
+    err "verify $check: FAIL ($VERIFY_FAILS)"
+    exit 1
+  fi
+  ok "verify $check: PASS"
 }
 
 # ---------------------------------------------------------------------------
@@ -4743,6 +4967,10 @@ git fetch -q origin "$PIN"
 git checkout -q -B "$PIN" FETCH_HEAD
 git submodule sync -q
 git submodule update --init -q
+# A pin from before `./om pin` has no command to record itself with.
+if grep -q '^cmd_pin()' om; then
+  ./om pin use "$PIN" </dev/null || echo "the pin was not recorded; ./om verify pin says why"
+fi
 echo "workspace $(git log -1 --format='%h %s')"
 echo "pmm       $(git -C pmm log -1 --format='%h %s')"
 echo "SEP       $(git -C SEP log -1 --format='%h %s')"
@@ -4792,7 +5020,12 @@ om_on="$(docker exec pmm-server curl -sf 127.0.0.1:7772/v1/server/settings </dev
 sep="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 http://127.0.0.1:8000/api/openapi.json || true)"
 ./om status </dev/null || true
 echo "pmm-server $health, Operations enabled: $om_on, SEP backend HTTP $sep"
+pin_ok=skip
+if grep -q '^cmd_verify()' om; then
+  if ./om verify pin </dev/null; then pin_ok=yes; else pin_ok=no; fi
+fi
 problems=()
+[[ "$pin_ok" != no ]] || problems+=("./om verify pin failed")
 [[ "$health" == healthy ]] || problems+=("pmm-server is $health")
 [[ "$om_on" == true ]] || problems+=("Operations is off")
 [[ "$sep" == 200 ]] || problems+=("the SEP backend does not serve /api/openapi.json on :8000")
@@ -4908,6 +5141,8 @@ main() {
     pmm-inventory) cmd_pmm_inventory "$@" ;;
     reset)   cmd_reset "$@" ;;
     lease)   cmd_lease "$@" ;;
+    pin)     cmd_pin "$@" ;;
+    verify)  cmd_verify "$@" ;;
     pbm)     cmd_pbm "$@" ;;
     chaos)   cmd_chaos "$@" ;;
     doctor)  cmd_doctor ;;
