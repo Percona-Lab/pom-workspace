@@ -172,7 +172,7 @@ x-client-node-rocky: &client-node-rocky
 #                                                                found MongoDB ... already installed"); Nodes: "Not a target"
 #   faults-low-disk       1 GiB tmpfs over /var/lib/mongo        install: pre_check "less than ... bytes free"
 #   faults-no-repo        repo.percona.com -> 127.0.0.1          install: configure_repository fails
-#   faults-port-busy      something listening on 27017           install: start_service or verify fails
+#   faults-port-busy      something listening on 27017           install: pre_check "port 27017 is already in use"
 #   faults-db-auth        wrong password in /root/.mongodb_uri   scan OK (credential-free since PMM-15974)
 #   faults-db-down        mongod frozen after registering        scan: database_unreachable (service row)
 #
