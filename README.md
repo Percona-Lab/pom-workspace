@@ -546,6 +546,7 @@ estate:
 ./om inventory runs     # refresh history, newest first
 ./om inventory run      # queue a sweep (tens of seconds)
 ./om inventory sync     # refresh SEP's copy of PMM's inventory
+./om inventory settle   # a sync, then a sweep waited for: every running node is in the estate
 ./om inventory sql <q>  # SQL against the om schema: host, service, inventory_run
 ./om inventory api <p>  # any /api/apps/om_inventory path
 ./om inventory token    # bearer for SEP's /api/docs Authorize button, and for curl
@@ -628,8 +629,10 @@ limits; Ubuntu with passwordless sudo, as CHAOS makes them), clones the workspac
 reset: it takes the VM's lease first and stops with exit code 3 if someone else holds it,
 refuses if tracked files are modified there, copies the dotenv files and run state to
 `~/env-backup-<time>`, checks out the branch and its submodules, and restarts PMM and the
-SEP backend. Either way it turns Operations on, checks that pmm-server is healthy and the
-SEP backend serves `/api/openapi.json`, and releases the lease. The work runs detached on the VM, so a dropped
+SEP backend. Either way it turns Operations on, runs `./om inventory settle` so every
+node it started is in the Operations estate, checks that pmm-server is healthy, the SEP
+backend serves `/api/openapi.json` and `./om verify pin` passes, and releases the lease,
+also when it fails. The work runs detached on the VM, so a dropped
 connection does not stop it halfway; its log is `~/.om-chaos/deploy-<time>.log`. A switch
 does not rebuild SEP's venv or the frontend's packages: when a branch changes those, run
 `./om setup` there.

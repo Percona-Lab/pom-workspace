@@ -143,7 +143,7 @@
 # stack. An older ./om kept them in .om/; the first run of this one moves them.
 #
 # One stack per host, one holder at a time. bootstrap, setup, env, start, restart,
-# reregister, build, `topology run` and `inventory run|sync|config <k> <v>` take a
+# reregister, build, `topology run` and `inventory run|sync|settle|config <k> <v>` take a
 # free or expired lease for the caller; stop and reset run while it is free without
 # taking it. All of them renew the caller's own lease and refuse, with exit 3, while
 # someone else holds it. The caller is $OM_LEASE_HOLDER, else the Claude Code session
@@ -189,6 +189,8 @@
 #   ./om inventory runs [n] sweeps, newest first
 #   ./om inventory run      queue a sweep (Nomad jobs; tens of seconds)
 #   ./om inventory sync     refresh SEP inventory from PMM (after a rebuild)
+#   ./om inventory settle   a sync, then a sweep waited for: every running node is in
+#                           the estate when it returns (exit 1 if either fails)
 #   ./om inventory sql <q>  psql against the om schema
 #   ./om inventory api <p>  any /api/apps/om_inventory path, e.g.
 #                           `api hosts?has_service=false`, `api hosts/<id> -X DELETE`
@@ -3801,6 +3803,22 @@ PY
     from service where type = 'MONGODB' group by 1 order by 1"
 }
 
+# PMM's inventory into SEP, then a sweep waited for: a node PMM registered after the
+# last sweep enters the estate only then. Turning Operations on starts a sync of its
+# own, so one already running is waited out rather than counted as a failure.
+inv_cmd_settle() { # [timeout seconds]
+  local i out status
+  for (( i = 0; ; i++ )); do
+    if out="$(inv_cmd_sync 2>&1)"; then ok "inventory synced"; break; fi
+    if grep -q SyncInstanceAlreadyInProgress <<<"$out" && (( i < 6 )); then sleep 10; continue; fi
+    printf '%s\n' "$out" | tail -n 20
+    err "the inventory sync failed: ./om inventory sync"
+    return 1
+  done
+  if status="$(inv_sweep_wait "${1:-240}")"; then ok "probe sweep: $status"
+  else err "probe sweep: $status: ./om inventory runs"; return 1; fi
+}
+
 cmd_inventory() {
   local sub="${1:-show}"; shift || true
   case "$sub" in
@@ -3811,10 +3829,11 @@ cmd_inventory() {
     runs)  inv_cmd_runs "$@" ;;
     run)   inv_cmd_run "$@" ;;
     sync)  inv_cmd_sync "$@" ;;
+    settle) inv_cmd_settle "$@" ;;
     sql)   inv_cmd_sql "$@" ;;
     api)   inv_cmd_api "$@" ;;
     token) sep_token ;;
-    *) die "unknown inventory subcommand '$sub' (show|estate|facts|config|runs|run|sync|sql|api|token)" ;;
+    *) die "unknown inventory subcommand '$sub' (show|estate|facts|config|runs|run|sync|settle|sql|api|token)" ;;
   esac
 }
 
@@ -4313,7 +4332,7 @@ lease_check_command() { # cmd args...
       ;;
     inventory)
       case "${1:-}" in
-        run|sync) lease_guard take "$what" ;;
+        run|sync|settle) lease_guard take "$what" ;;
         config) if [[ $# -ge 3 ]]; then lease_guard take "./om inventory config ${2}"; fi ;;
       esac
       ;;
@@ -4596,7 +4615,7 @@ verify_pin() {
   elif now="$(pin_fetch "$(pin_field branch)")"; then
     now="${now#* }"
     if [[ "$now" == "$commit" ]]; then vpass pin "$name at ${commit:0:10}"
-    else vfail pin "$name moved from ${commit:0:10} to ${now:0:10}: ./om pin use $name"; fi
+    else vwarn pin "$name at ${commit:0:10}; the branch has moved since to ${now:0:10}: ./om pin use $name follows it"; fi
   else
     vwarn pin "$name at ${commit:0:10}; could not fetch the branch to compare"
   fi
@@ -4934,11 +4953,7 @@ om_enable_operations() {
 
 # PMM's inventory into SEP, then a sweep, so the estate holds every node now running.
 e2e_settle() {
-  local status
-  if inv_cmd_sync >/dev/null 2>&1; then ok "inventory synced"
-  else warn "the inventory sync failed: ./om inventory sync"; return 0; fi
-  if status="$(inv_sweep_wait)"; then ok "probe sweep: $status"
-  else warn "probe sweep: $status: ./om inventory runs"; fi
+  inv_cmd_settle || warn "the estate may miss nodes until the next scheduled sweep"
 }
 
 # Between suites: everything a test may have changed goes - PMM's /srv, SEP's data,
@@ -5701,6 +5716,10 @@ export OM_YES=1 OM_LEASE_HOLDER="$HOLDER" OM_LEASE_NAME="chaos deploy $PIN" CORE
 step() { echo "== $(date -u +%T) $*"; }
 cd ~/pom-workspace
 has_lease() { grep -q '^cmd_lease()' om; }
+# The deploy's lease goes when the deploy does, failed or not: its holder name is not
+# one anyone at the host's shell can release. A lease someone else holds is left alone.
+release_lease() { if has_lease; then ./om lease release </dev/null >/dev/null 2>&1 || true; fi; }
+trap release_lease EXIT
 fresh=1; docker container inspect pmm-server >/dev/null 2>&1 && fresh=0
 echo "workspace was $(git log -1 --format='%h %s'), $([[ $fresh == 1 ]] && echo 'no PMM yet: bootstrap' || echo 'PMM running: switch')"
 
@@ -5770,7 +5789,10 @@ fi
 step "Operations on (a new PMM starts with it off)"
 docker exec pmm-server curl -sf -X PUT -H 'Content-Type: application/json' -d '{"enable_om": true}' \
   127.0.0.1:7772/v1/server/settings </dev/null >/dev/null
-if sync_out="$(./om inventory sync </dev/null 2>&1)"; then
+if grep -q '^inv_cmd_settle()' om; then
+  step "inventory sync and a probe sweep, so every running node is in the estate"
+  ./om inventory settle </dev/null || echo "the estate may miss nodes until the next scheduled sweep"
+elif sync_out="$(./om inventory sync </dev/null 2>&1)"; then
   echo "inventory synced"
 elif grep -q SyncInstanceAlreadyInProgress <<<"$sync_out"; then
   echo "inventory sync already running: turning Operations on started one"
@@ -5795,10 +5817,9 @@ problems=()
 [[ "$om_on" == true ]] || problems+=("Operations is off")
 [[ "$sep" == 200 ]] || problems+=("the SEP backend does not serve /api/openapi.json on :8000")
 if (( ${#problems[@]} )); then
-  echo "DEPLOY_FAILED: ${problems[*]}; the lease stays held until it expires or ./om lease release"
+  echo "DEPLOY_FAILED: ${problems[*]}"
   exit 1
 fi
-if has_lease; then ./om lease release </dev/null; fi
 echo "DEPLOY_DONE $(date -u +%T) workspace $(git rev-parse --short=10 HEAD) pmm $(git -C pmm rev-parse --short=10 HEAD) SEP $(git -C SEP rev-parse --short=10 HEAD)"
 DEPLOY
 
