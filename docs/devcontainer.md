@@ -60,7 +60,8 @@ twice over:
   is equivalent to root on the host.
 - **It breaks the mounts.** `pmm/docker-compose.dev.yml` mounts
   `./:/root/go/src/github.com/percona/pmm`, and `harness/pmm-compose.override.yml`
-  mounts `../harness/pmm.conf`. The host daemon resolves those paths on the
+  mounts the checkout's `entrypoint.sh` and the helpers it calls. The host daemon
+  resolves those paths on the
   *host*, so they would point at nothing, or at the wrong copy. With an inner
   daemon they resolve inside the container, which is what `./om` assumes.
 

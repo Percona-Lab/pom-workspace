@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""Checks that what the workspace's guides name exists.
+
+Agents act on CLAUDE.md, README.md, docs/, harness/agent-brief.md and psmdb/README.md as
+written, so a command or path that is gone sends them the wrong way. This reads those
+files and reports, as file:line, every
+
+  ./om <sub>        that om's dispatch does not have
+  make <target>     that no Makefile of the repository the line is about defines
+  path              (in backticks or a Markdown link) that exists nowhere it could mean:
+                    the workspace, the file's directory, or a submodule
+  app.<module>      that is no module in SEP/
+
+A token counts as a path when its last segment has an extension, it ends in a slash, or
+its first segment exists at the top of the workspace or a submodule. Paths .gitignore
+covers (runtime files) are skipped, and harness/check-guides.ignore lists references kept
+on purpose, as "<file> <token>". A reference into a submodule that is not checked out is
+counted as unchecked, not as a failure; --sep and --pmm point at other checkouts. Exit 1
+when anything is missing.
+
+usage: harness/check-guides [--sep DIR] [--pmm DIR] [-v] [FILE...]
+"""
+
+import argparse
+import glob
+import os
+import re
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUIDES = [
+    "CLAUDE.md",
+    "README.md",
+    "docs/*.md",
+    "harness/*.md",
+    "psmdb/README.md",
+    ".claude/settings.json",
+]
+
+# Untracked working state, by design absent from a clone (see .gitignore).
+UNTRACKED = ("notes/", "plans/", "todo/", ".git/", ".om/")
+# First segments that make a slashed token a repository, branch, remote or image name.
+NOT_PATHS = {
+    "percona",
+    "Percona-Lab",
+    "plebioda",
+    "perconalab",
+    "origin",
+    "upstream",
+    "pin",
+    "backup",
+    "refs",
+    "heads",
+    "ghcr.io",
+    "docker.io",
+    "github.com",
+    "harness:",
+    "feat",
+    "fix",
+    "HEAD",
+}
+PATH_RE = re.compile(r"^(\.{1,2}/)*[\w@+-][\w@.+-]*(/[\w@.+-]+)*/?$")
+OM_RE = re.compile(r"\./om\s+([a-z][a-z0-9-]*)")
+MAKE_RE = re.compile(r"\bmake\s+(?:-[A-Za-z]\s+\S+\s+)*(?:[A-Z_]+=\S+\s+)*([a-z][\w.-]*)")
+TICK_RE = re.compile(r"`([^`\n]+)`")
+LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
+MODULE_RE = re.compile(r"^app(\.[a-z_][a-z0-9_]*)+$")
+IGNORE_FILE = os.path.join(ROOT, "harness", "check-guides.ignore")
+
+
+def ignored_refs():
+    refs = set()
+    if os.path.exists(IGNORE_FILE):
+        for line in open(IGNORE_FILE):
+            line = line.split("#", 1)[0].split()
+            if len(line) == 2:
+                refs.add(tuple(line))
+    return refs
+
+
+def git_ignored(paths):
+    """Whether .gitignore covers any of the paths (relative to the workspace)."""
+    out = subprocess.run(
+        ["git", "-C", ROOT, "check-ignore", "--no-index", *paths], capture_output=True, text=True
+    )
+    return bool(out.stdout.strip())
+
+
+def om_commands():
+    text = open(os.path.join(ROOT, "om")).read()
+    body = text[text.index("\nmain() {") :]
+    body = body[: body.index("\n}\n")]
+    found = set()
+    for labels in re.findall(r"^\s{4}([a-z0-9|-]+)\)", body, re.M):
+        found.update(labels.split("|"))
+    return found
+
+
+def make_targets(paths):
+    targets = set()
+    for path in paths:
+        try:
+            text = open(path).read()
+        except OSError:
+            continue
+        targets.update(re.findall(r"^([a-zA-Z][\w.-]*)\s*:(?!=)", text, re.M))
+        for inc in re.findall(r"^-?include\s+(\S+)", text, re.M):
+            targets |= make_targets([os.path.join(os.path.dirname(path), inc)])
+    return targets
+
+
+def checked_out(path):
+    return os.path.isdir(path) and bool(os.listdir(path))
+
+
+class Checker:
+    def __init__(self, sep, pmm, verbose):
+        self.subs = {"SEP": sep, "pmm": pmm}
+        self.ready = {name: checked_out(path) for name, path in self.subs.items()}
+        self.om = om_commands()
+        self.make = {
+            "SEP": make_targets([os.path.join(sep, "Makefile")]),
+            "pmm": make_targets(
+                [os.path.join(pmm, "Makefile")] + glob.glob(os.path.join(pmm, "*", "Makefile"))
+            ),
+        }
+        self.verbose = verbose
+        self.ignore = ignored_refs()
+        self.tops = set(os.listdir(ROOT))
+        for name, path in self.subs.items():
+            if self.ready[name]:
+                self.tops.update(os.listdir(path))
+        self.problems = []
+        self.unchecked = 0
+        self.checked = 0
+
+    def report(self, where, what, why):
+        self.problems.append("%s: %s: %s" % (where, what, why))
+
+    def path_exists(self, token, base_dir):
+        """True, False, or None when only an absent submodule could hold it."""
+        token = token.split("#", 1)[0].rstrip("/") or "."
+        candidates = [os.path.join(ROOT, token), os.path.join(base_dir, token)]
+        need_sub = False
+        for name, path in self.subs.items():
+            if token == name or token.startswith(name + "/"):
+                rest = token[len(name) + 1 :]
+                if not self.ready[name]:
+                    need_sub = True
+                    continue
+                candidates.append(os.path.join(path, rest))
+            elif self.ready[name]:
+                candidates.append(os.path.join(path, token))
+            else:
+                need_sub = True
+        if any(os.path.exists(c) for c in candidates):
+            return True
+        return None if need_sub else False
+
+    def is_path(self, token):
+        if (
+            any(c in token for c in "<>*{}$~ ")
+            or "..." in token
+            or token.startswith(("http", "/", "-"))
+        ):
+            return False
+        if "/" not in token or not PATH_RE.match(token):
+            return False
+        if token.startswith(UNTRACKED) or token.split("/")[0] in NOT_PATHS:
+            return False
+        last = token.rstrip("/").rsplit("/", 1)[-1]
+        first = token.lstrip("./").split("/", 1)[0]
+        return token.endswith("/") or "." in last.lstrip(".") or first in self.tops
+
+    def check_path(self, where, token, base_dir):
+        self.checked += 1
+        found = self.path_exists(token, base_dir)
+        local = os.path.relpath(os.path.join(base_dir, token), ROOT) + (
+            "/" if token.endswith("/") else ""
+        )
+        if found is False and git_ignored([p for p in {token, local} if not p.startswith("..")]):
+            return
+        if found is None:
+            self.unchecked += 1
+        elif not found:
+            self.report(where, token, "no such path here or in a submodule")
+
+    def check_file(self, rel):
+        path = os.path.join(ROOT, rel)
+        base_dir = os.path.dirname(path)
+        in_fence = False
+        repo_hint = "SEP" if rel == "docs/sep-agents.md" else None
+        tag = os.path.normpath(rel)
+        for number, line in enumerate(open(path), 1):
+            where = "%s:%d" % (rel, number)
+            if line.lstrip().startswith("```"):
+                in_fence = not in_fence
+            for sub in OM_RE.findall(line):
+                self.checked += 1
+                if sub not in self.om and (tag, "./om " + sub) not in self.ignore:
+                    self.report(where, "./om " + sub, "no such ./om command")
+            code = (
+                line
+                if in_fence or line.lstrip().startswith("```")
+                else " ".join(TICK_RE.findall(line))
+            )
+            for target in MAKE_RE.findall(code):
+                if (tag, "make " + target) in self.ignore:
+                    continue
+                repo = (
+                    "SEP"
+                    if re.search(r"SEP|pmm-extensions", line)
+                    else "pmm"
+                    if "pmm" in line
+                    else repo_hint
+                )
+                repos = [repo] if repo else ["SEP", "pmm"]
+                if not all(self.ready[r] for r in repos):
+                    self.unchecked += 1
+                    continue
+                self.checked += 1
+                if not any(target in self.make[r] for r in repos):
+                    self.report(
+                        where, "make " + target, "no such target in %s" % " or ".join(repos)
+                    )
+            tokens = TICK_RE.findall(line) + LINK_RE.findall(line)
+            if rel.endswith(".json"):
+                tokens += re.findall(r'"([^"]+)"', line)
+            for token in tokens:
+                token = token.strip().rstrip(",.;:)")
+                if (tag, token) in self.ignore:
+                    continue
+                if MODULE_RE.match(token):
+                    if not self.ready["SEP"]:
+                        self.unchecked += 1
+                        continue
+                    self.checked += 1
+                    mod = os.path.join(self.subs["SEP"], *token.split("."))
+                    if not (os.path.exists(mod + ".py") or os.path.isdir(mod)):
+                        self.report(where, token, "no such module in SEP/")
+                elif self.is_path(token):
+                    self.check_path(where, token, base_dir)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--sep", default=os.path.join(ROOT, "SEP"))
+    parser.add_argument("--pmm", default=os.path.join(ROOT, "pmm"))
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args()
+
+    files = args.files or sorted(
+        {os.path.relpath(p, ROOT) for g in GUIDES for p in glob.glob(os.path.join(ROOT, g))}
+    )
+    checker = Checker(os.path.abspath(args.sep), os.path.abspath(args.pmm), args.verbose)
+    for rel in files:
+        checker.check_file(rel)
+    for problem in checker.problems:
+        print(problem)
+    missing = [name for name, ready in checker.ready.items() if not ready]
+    note = (
+        " (%d need %s, not checked out)" % (checker.unchecked, " and ".join(missing))
+        if checker.unchecked
+        else ""
+    )
+    print(
+        "check-guides: %d file(s), %d reference(s), %d missing%s"
+        % (len(files), checker.checked, len(checker.problems), note),
+        file=sys.stderr,
+    )
+    return 1 if checker.problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

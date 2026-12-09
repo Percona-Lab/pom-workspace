@@ -263,7 +263,7 @@ release it started on.
   topologies are Ubuntu-only, chosen for `apt`. The `pmm-client`/`pmm-client-rocky`
   pools (§8) build from the same Dockerfile with `BASE_OS=rocky`, on `rockylinux:9`
   with `dnf` — that exists to give SEP's `om_bootstrap` app's dnf/rpm install path
-  (`SEP/app/sep/apps/om_bootstrap/strategies/packages.py`) a host to actually run
+  (`SEP/app/extensions/apps/om_bootstrap/strategies/packages.py`) a host to actually run
   against. The database topologies stay Ubuntu-only because they are already-
   configured infrastructure, not a bootstrap target.
 - **No host ports.** By design; see §2.

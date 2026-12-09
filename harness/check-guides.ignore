@@ -1,0 +1,17 @@
+# References harness/check-guides reports that are right as written: "<file> <token>".
+# Each says why. Keep it short; fixing the guide is the usual answer.
+
+# a venv's own bin/activate, named in passing
+docs/delegating-to-an-agent.md bin/activate
+docs/devcontainer.md bin/activate
+
+# relative to the directory the same sentence or table row names
+docs/topology.md payload/
+docs/topology.md lib/constants.ts
+
+# the files topology.md was verified against, at the commit its header gives
+docs/topology.md app/sep/sync/syncers/pmm.py
+
+# the drift list names the old paths on purpose
+docs/topology.md SEP/app/inventory/syncers/pmm.py
+docs/topology.md SEP/app/sep/sync/syncers/pmm.py

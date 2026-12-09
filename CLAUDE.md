@@ -47,7 +47,8 @@ One stack per host, shared by every session and worktree on it:
 - PMM Extensions: `make lint`, `make typecheck`,
   `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` (CI fails a PR that
   ruff and pytest pass when ty finds something new), and `make test` on what you touched.
-- This workspace: `bash -n om`, then run what you changed against a stack.
+- This workspace: `bash -n om`; `harness/check-guides` after changing a guide or removing a
+  command or path one names; then run what you changed against a stack.
 
 ## Commits
 
