@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Run pmm-extensions' CI checks on a checkout or worktree, the way its CI runs them.
+
+Usage: harness/sep-check [--base REV] [--all-tests | --no-tests] [DIR]
+
+DIR defaults to the current directory when it is a pmm-extensions checkout, else the
+workspace's SEP/. Each check prints PASS, FAIL, WARN or SKIP; the exit code is 1 on a FAIL.
+
+  python     the venv's Python satisfies pyproject.toml's requires-python
+  ruff       `ruff check --no-fix .` and `ruff format --check .` (CI: make lint; the repo
+             sets fix = true, so a plain `ruff check` would rewrite files)
+  ty         `ty check --python <venv>` over [tool.ty.src] (CI: the blocking typecheck job)
+  ty-diff    scripts.check_ty_diff against the merge base: diagnostics the branch adds to
+             changed non-test files, warn rules promoted to error (CI: typecheck_diff)
+  pytest     the changed test files and tests/<path>/test_<module>.py of each changed
+             module, `-m "not postgres"` (CI: test); --all-tests runs tests/
+  changelog  a changelog.d fragment when app/, sidecar/ or frontend/ changed
+
+The venv is DIR/venv, else $SEP_VENV, else the main checkout's venv: a worktree borrows
+it without `make`, whose venv target would repoint the editable install at the worktree.
+The base is --base, else $BASE_SHA, else the open PR's base branch (gh), else main, on the
+remote that points at percona/pmm-extensions.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+UPSTREAM = re.compile(r"[/:]percona/(pmm-extensions|SEP)(\.git)?$")
+PRODUCT = ("app/", "sidecar/", "frontend/")
+FRAGMENT = re.compile(r"^changelog\.d/(PMM|SEP)-\d+\.(added|changed|breaking|config|fixed|security)\.md$")
+failed = False
+
+
+def report(status, name, detail="", output=""):
+    global failed
+    failed = failed or status == "FAIL"
+    print(f"{status:<5} {name}{': ' + detail if detail else ''}", flush=True)
+    if output:
+        lines = output.rstrip().splitlines()
+        if len(lines) > 60:
+            lines = lines[:60] + [f"... {len(lines) - 60} more lines"]
+        print("\n".join("      " + line for line in lines), flush=True)
+
+
+def run(argv, cwd, env=None, timeout=None):
+    out = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
+    return out.returncode, (out.stdout + out.stderr)
+
+
+def git(cwd, *args):
+    rc, out = run(["git", *args], cwd)
+    return out.strip() if rc == 0 else ""
+
+
+def is_extensions(path):
+    top = git(path, "rev-parse", "--show-toplevel")
+    if top and (Path(top) / "scripts" / "check_ty_diff.py").is_file() and (Path(top) / "pyproject.toml").is_file():
+        return Path(top)
+    return None
+
+
+def find_venv(repo):
+    main = git(repo, "worktree", "list", "--porcelain").splitlines()
+    main = Path(main[0].split(" ", 1)[1]) if main and main[0].startswith("worktree ") else None
+    candidates = [repo / "venv", os.environ.get("SEP_VENV"), main / "venv" if main else None, ROOT / "SEP" / "venv"]
+    for c in candidates:
+        if c and all((Path(c) / "bin" / tool).exists() for tool in ("python", "ruff", "ty", "pytest")):
+            return Path(c)
+    return None
+
+
+def satisfies(version, spec):
+    for part in filter(None, (p.strip() for p in spec.split(","))):
+        m = re.match(r"(>=|<=|==|!=|<|>)\s*([\d.]+)$", part)
+        if not m:
+            continue
+        want = tuple(int(x) for x in m.group(2).split("."))
+        have = version[: len(want)]
+        ok = {
+            ">=": have >= want,
+            "<=": have <= want,
+            "==": have == want,
+            "!=": have != want,
+            "<": have < want,
+            ">": have > want,
+        }[m.group(1)]
+        if not ok:
+            return False
+    return True
+
+
+def check_python(repo, venv):
+    spec = tomllib.loads((repo / "pyproject.toml").read_text())["project"].get("requires-python", "")
+    rc, out = run([str(venv / "bin" / "python"), "-c", "import sys; print(*sys.version_info[:3])"], repo)
+    version = tuple(int(x) for x in out.split())
+    shown = ".".join(map(str, version))
+    if not satisfies(version, spec):
+        report(
+            "WARN",
+            "python",
+            f"{venv} has {shown}, this checkout's pyproject.toml wants {spec}: CI runs "
+            "another Python, so results may differ; SEP_VENV can point at a matching venv",
+        )
+        return
+    owner = venv.parent
+    pth = sorted(venv.glob("lib/python*/site-packages/pmm_extensions.pth"))
+    points = pth[0].read_text().strip() if pth else str(owner)
+    if Path(points) != owner:
+        report(
+            "WARN",
+            "python",
+            f"{venv}'s editable install points at {points}, not {owner}: a make target run "
+            f"with VENV= from a worktree repointed it; make venv in {owner} restores it",
+        )
+        return
+    if owner != repo:
+        differ = [
+            f
+            for f in ("pyproject.toml", "poetry.lock")
+            if (owner / f).is_file() and (owner / f).read_bytes() != (repo / f).read_bytes()
+        ]
+        if differ:
+            report(
+                "WARN",
+                "python",
+                f"{shown} from {venv}, but this checkout's {' and '.join(differ)} differ "
+                "from that venv's checkout: dependencies may not match CI's",
+            )
+            return
+    report("PASS", "python", f"{shown} from {venv} ({spec})")
+
+
+def upstream_remote(repo):
+    for line in git(repo, "remote", "-v").splitlines():
+        name, url, *_ = line.split()
+        if UPSTREAM.search(url):
+            return name
+    return None
+
+
+def resolve_base(repo, given):
+    if given:
+        return given, "--base"
+    if os.environ.get("BASE_SHA"):
+        return os.environ["BASE_SHA"], "$BASE_SHA"
+    remote = upstream_remote(repo)
+    branch = "main"
+    origin = "default"
+    try:
+        rc, out = run(["gh", "pr", "view", "--json", "baseRefName", "--jq", ".baseRefName"], repo, timeout=20)
+        if rc == 0 and out.strip():
+            branch, origin = out.strip(), "the PR's base"
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    if not remote:
+        return branch, origin
+    try:
+        run(["git", "fetch", "-q", remote, branch], repo, timeout=60)
+    except subprocess.TimeoutExpired:
+        pass
+    return f"{remote}/{branch}", origin
+
+
+def changed_files(repo, merge_base):
+    files = git(repo, "diff", "--name-only", merge_base).splitlines()
+    files += git(repo, "ls-files", "--others", "--exclude-standard").splitlines()
+    return sorted(set(f for f in files if f))
+
+
+def check_ruff(repo, venv):
+    rc, out = run([str(venv / "bin" / "ruff"), "check", "--no-fix", "--output-format", "concise", "."], repo)
+    detail = "fix: ruff check --fix . (CI passes fixable findings, the pre-commit hook does not)"
+    report("PASS" if rc == 0 else "FAIL", "ruff check", "" if rc == 0 else detail, "" if rc == 0 else out)
+    rc, out = run([str(venv / "bin" / "ruff"), "format", "--check", "."], repo)
+    report(
+        "PASS" if rc == 0 else "FAIL", "ruff format", "" if rc == 0 else "fix: ruff format .", "" if rc == 0 else out
+    )
+
+
+def check_ty(repo, venv):
+    rc, out = run([str(venv / "bin" / "ty"), "check", "--python", str(venv), "--output-format", "concise"], repo)
+    errors = [line for line in out.splitlines() if ": error[" in line]
+    warnings = sum(1 for line in out.splitlines() if ": warning[" in line)
+    if rc == 0:
+        report("PASS", "ty", f"no errors ({warnings} warnings)")
+    else:
+        report(
+            "FAIL", "ty", f"{len(errors)} error(s); an unused `ty: ignore` is an error too", "\n".join(errors) or out
+        )
+
+
+def check_ty_diff(repo, venv, merge_base, base):
+    env = dict(os.environ, BASE_SHA=merge_base)
+    env.pop("GITHUB_STEP_SUMMARY", None)
+    rc, out = run([str(venv / "bin" / "python"), "-m", "scripts.check_ty_diff"], repo, env=env)
+    if rc == 0:
+        report("PASS", "ty-diff", f"nothing new against {base}")
+    else:
+        report("FAIL", "ty-diff", f"diagnostics this branch adds against {base} (warn rules count as errors)", out)
+
+
+def test_targets(repo, files):
+    targets = []
+    for f in files:
+        p = Path(f)
+        if not (repo / p).is_file() or p.suffix != ".py":
+            continue
+        if p.parts[0] == "tests" and (p.name.startswith("test_") or p.name == "conftest.py"):
+            targets.append(str(p.parent if p.name == "conftest.py" else p))
+        elif p.parts[0] in ("app", "sidecar", "scripts") and not p.name.startswith("__"):
+            mirror = Path("tests", *p.parts[:-1], f"test_{p.stem}.py")
+            if (repo / mirror).is_file():
+                targets.append(str(mirror))
+    return sorted(set(targets))
+
+
+def check_pytest(repo, venv, files, all_tests):
+    targets = ["tests/"] if all_tests else test_targets(repo, files)
+    if not targets:
+        report(
+            "SKIP",
+            "pytest",
+            "no changed test file and no tests/<path>/test_<module>.py for a changed module; "
+            "--all-tests runs the suite",
+        )
+        return
+    workers = "auto" if all_tests else "8"
+    argv = [
+        str(venv / "bin" / "pytest"),
+        "-q",
+        "-r",
+        "a",
+        "-n",
+        workers,
+        "--dist",
+        "worksteal",
+        "-m",
+        "not postgres",
+        *targets,
+    ]
+    rc, out = run(argv, repo)
+    summary = out.strip().splitlines()[-1] if out.strip() else ""
+    shown = ", ".join(targets) if len(targets) <= 4 else f"{len(targets)} paths"
+    widened = [t for t in targets if not t.endswith(".py")]
+    if widened and not all_tests:
+        shown += " (a conftest.py changed in " + ", ".join(widened) + ")"
+    if rc in (0, 5):
+        report("PASS", "pytest", f"{shown}: {summary}")
+    else:
+        report("FAIL", "pytest", shown, "\n".join(out.splitlines()[-40:]))
+
+
+def check_changelog(repo, files, branch):
+    product = [f for f in files if f.startswith(PRODUCT)]
+    fragments = [f for f in files if f.startswith("changelog.d/") and not f.endswith("README.md")]
+    ticket = re.search(r"\b(PMM|SEP)-\d+", branch)
+    bad = [f for f in fragments if not FRAGMENT.match(f)]
+    if bad:
+        report("FAIL", "changelog", "fragment names must be <TICKET>.<section>.md: " + ", ".join(bad))
+    elif fragments:
+        hint = "" if not ticket or any(ticket.group(0) in f for f in fragments) else f" (none names {ticket.group(0)})"
+        report("PASS" if not hint else "WARN", "changelog", ", ".join(fragments) + hint)
+    elif product:
+        key = ticket.group(0) if ticket else "PMM-NNNNN"
+        report(
+            "WARN",
+            "changelog",
+            f"{len(product)} product file(s) changed and no fragment; a user-visible change "
+            f"needs one: make changelog-add TICKET={key} SECTION=<added|changed|breaking|config|fixed|security> "
+            'MSG="..."',
+        )
+    else:
+        report("PASS", "changelog", "no product files changed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("dir", nargs="?")
+    parser.add_argument("--base", help="the branch the PR merges into (default: the PR's base, else main)")
+    tests = parser.add_mutually_exclusive_group()
+    tests.add_argument("--all-tests", action="store_true", help="run all of tests/, as CI does")
+    tests.add_argument("--no-tests", action="store_true")
+    args = parser.parse_args()
+
+    start = Path(args.dir).resolve() if args.dir else Path.cwd()
+    repo = is_extensions(start) or (None if args.dir else is_extensions(ROOT / "SEP"))
+    if not repo:
+        sys.exit(f"sep-check: {start} is not a pmm-extensions checkout")
+    venv = find_venv(repo)
+    if not venv:
+        sys.exit(
+            f"sep-check: no venv with python, ruff, ty and pytest for {repo}; "
+            "build one with make venv PYTHON=python3.14 in the main checkout, or set SEP_VENV"
+        )
+    branch = git(repo, "branch", "--show-current") or "(detached)"
+    base, origin = resolve_base(repo, args.base)
+    merge_base = git(repo, "merge-base", base, "HEAD")
+    print(f"sep-check: {repo} on {branch}, base {base} ({origin}), merge base {merge_base[:10] or '?'}", flush=True)
+
+    check_python(repo, venv)
+    check_ruff(repo, venv)
+    check_ty(repo, venv)
+    if merge_base:
+        files = changed_files(repo, merge_base)
+        check_ty_diff(repo, venv, merge_base, base)
+        if not args.no_tests:
+            check_pytest(repo, venv, files, args.all_tests)
+        check_changelog(repo, files, branch)
+    else:
+        report("FAIL", "base", f"no merge base with {base}; pass --base <branch the PR merges into>")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

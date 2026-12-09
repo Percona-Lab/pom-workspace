@@ -44,7 +44,8 @@ One stack per host, shared by every session and worktree on it:
 
 - pmm: the checks `pmm/AGENTS.md` lists for the files you changed. The linter is
   `bin/golangci-lint` from `make init`; `make gen` after changing protos or models.
-- PMM Extensions: `make lint`, `make typecheck`,
+- PMM Extensions: `harness/sep-check [<checkout>]` runs what CI runs, from `SEP/` or any
+  worktree (skill `sep-check`). By hand: `make lint`, `make typecheck`,
   `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` (CI fails a PR that
   ruff and pytest pass when ty finds something new), and `make test` on what you touched.
 - This workspace: `bash -n om`; `harness/check-guides` after changing a guide or removing a

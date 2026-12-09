@@ -36,6 +36,7 @@ GUIDES = [
     "harness/*.md",
     "psmdb/README.md",
     ".claude/settings.json",
+    ".claude/skills/*/SKILL.md",
 ]
 
 # Untracked working state, by design absent from a clone (see .gitignore).

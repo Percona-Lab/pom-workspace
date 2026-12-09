@@ -30,7 +30,8 @@ Run in `SEP/`. `./om setup` creates the venv the first time.
 
 | Task | Command |
 |---|---|
-| Lint and format check | `make lint` (ruff check, ruff format --check) |
+| All of CI's checks, from `SEP/` or any worktree | `harness/sep-check [<checkout>]`, from the workspace root (skill `sep-check`) |
+| Lint and format check | `make lint` (ruff check, which fixes what it can in place, then ruff format --check) |
 | Format | `make format` |
 | Type check, as CI's blocking job | `make typecheck` |
 | What ty newly finds on your branch | `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` |
@@ -39,7 +40,8 @@ Run in `SEP/`. `./om setup` creates the venv the first time.
 | Changelog fragment | `make changelog-add TICKET=PMM-NNNNN SECTION=fixed MSG="..."` |
 
 `typecheck-diff` is the check that catches what ruff and pytest let through; run it before
-pushing. A user-visible change needs a changelog fragment; CI, refactoring, tooling and
+pushing. A worktree has no venv: `harness/sep-check` borrows `SEP/venv` without `make`, whose
+`venv` target, run with `VENV=` pointing there, repoints the shared editable install. A user-visible change needs a changelog fragment; CI, refactoring, tooling and
 documentation do not.
 
 In this workspace SEP runs natively from `SEP/` under `./om start sep-backend`, so edits are
