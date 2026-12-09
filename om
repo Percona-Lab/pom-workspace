@@ -75,6 +75,15 @@
 #                           and storage, then a logical backup, a restore checked
 #                           by dbHash, a delete and a resync from storage. The
 #                           restore rewrites the set's data, so it takes the lease
+#   ./om verify server      PASS/FAIL: PMM ready, Grafana, PMM Extensions through PMM,
+#                           SEP's Grafana token accepted, one internal token, Operations
+#                           on; in release mode the images versions.env names
+#   ./om verify estate      every running node in PMM (agent connected, databases as
+#                           services) and in the Operations estate, probed; warns on
+#                           rows either keeps for nodes and services that are gone
+#   ./om verify topology    OM's topology against each set's rs.status(): every running
+#                           member up, with its state, role and cluster. Several checks
+#                           run in one go: ./om verify server estate topology
 #   ./om pbm storage <cluster> [s3|filesystem]
 #                           where the cluster's PBM keeps backups: the S3 store
 #                           (psmdb-s3, the default) or the cluster's own volume at
@@ -4613,18 +4622,146 @@ verify_pbm() { # [cluster]
   done
 }
 
+# PMM, Grafana, PMM Extensions behind PMM, and what ties them: the token SEP presents,
+# the internal token both sides share, Operations on. In release mode, the images
+# harness/release/versions.env names.
+verify_server() {
+  local code want have t v
+  if [[ "$(docker inspect -f '{{.State.Running}}' "$PMM_CONTAINER" 2>/dev/null)" != true ]]; then
+    vfail pmm "$PMM_CONTAINER is not running: ./om start pmm"
+    return 0
+  fi
+  code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://localhost:$PMM_HTTPS_PORT/v1/server/readyz" 2>/dev/null)" || true
+  if [[ "$code" != 200 ]]; then
+    vfail pmm "not ready (readyz HTTP ${code:-000}): ./om logs pmm"
+    return 0
+  fi
+  v="$(pmm_api_try /v1/server/version | jq -r '.server.full_version // .version // empty' 2>/dev/null || true)"
+  vpass pmm "ready, PMM ${v:-?}, $(docker inspect -f '{{.Config.Image}}' "$PMM_CONTAINER" | sed 's/@sha256:.*//')"
+  if grafana_wait; then vpass grafana "answers"; else vfail grafana "$GRAFANA_ERROR"; fi
+
+  if release_mode; then
+    local c var
+    for c in "$PMM_CONTAINER:PMM_SERVER_IMAGE" "$EXTENSIONS_CONTAINER:PMM_EXTENSIONS_IMAGE"; do
+      var="${c#*:}" c="${c%%:*}"
+      want="$(env_value "$RELEASE_VERSIONS" "$var")"
+      have="$(docker inspect -f '{{.Config.Image}}' "$c" 2>/dev/null || true)"
+      if [[ "$have" == "$want" ]]; then vpass image "$c runs $var"
+      else vfail image "$c runs ${have:-nothing}, versions.env says ${want:-nothing}: ./om start pmm"; fi
+    done
+  fi
+
+  code="$(curl -sk -m 10 -o /dev/null -w '%{http_code}' "https://localhost:$PMM_HTTPS_PORT/extensions/health" 2>/dev/null)" || true
+  if [[ "$code" == 200 ]]; then
+    vpass extensions "PMM reaches PMM Extensions (/extensions/health)"
+  elif ! release_mode && [[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$SEP_BACKEND_PORT/health" 2>/dev/null)" == 200 ]]; then
+    vfail extensions "SEP answers on :$SEP_BACKEND_PORT but not through PMM (HTTP ${code:-000}): ./om restart pmm"
+  else
+    vfail extensions "not answering (HTTP ${code:-000}): ./om start sep-backend"
+  fi
+
+  if ! release_mode; then
+    t="$(om_pmm_key 2>/dev/null || true)"
+    if [[ -z "$t" || "$t" == "@grafana-token" ]]; then
+      vfail token "SEP/.env has no Grafana token: ./om env --create, then ./om restart sep-backend"
+    elif grafana_token_rejected "$t"; then
+      vfail token "PMM rejects SEP/.env's Grafana token: ./om env --create, then ./om restart sep-backend"
+    else
+      vpass token "PMM accepts SEP/.env's Grafana token"
+    fi
+    want="$(env_value "$PMM_DIR/.env" PMM_EXTENSIONS_TOKEN)"
+    have="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PMM_CONTAINER" | sed -n 's/^PMM_EXTENSIONS_TOKEN=//p')"
+    if [[ -z "$want" || "$want" != "$(env_value "$SEP_DIR/.env" EXTENSIONS_INTERNAL_TOKEN)" ]]; then
+      vfail internal "pmm/.env and SEP/.env hold different internal tokens: ./om env -y, then restart both"
+    elif [[ "$have" != "$want" ]]; then
+      vfail internal "$PMM_CONTAINER runs with an older PMM_EXTENSIONS_TOKEN than pmm/.env: ./om restart pmm"
+    else
+      vpass internal "PMM and SEP share one internal token"
+    fi
+  fi
+
+  v="$(pmm_api_try /v1/server/settings | jq -r '.settings.om_enabled // false' 2>/dev/null || true)"
+  if [[ "$v" == true ]]; then vpass operations "on in PMM's settings"
+  else vfail operations "off in PMM's settings (a new PMM starts with it off): turn it on in PMM's settings"; fi
+}
+
+verify_lines() { # reads "<PASS|FAIL|WARN|info> <check> <text>" lines
+  local level name text
+  while read -r level name text; do
+    case "$level" in
+      PASS) vpass "$name" "$text" ;;
+      FAIL) vfail "$name" "$text" ;;
+      WARN) vwarn "$name" "$text" ;;
+      info) vinfo "$name" "$text" ;;
+    esac
+  done
+}
+
+verify_state() { # estate | topology
+  local out
+  out="$(state_tool "verify-$1" 2>&1)" || { vfail "$1" "tools/om-state.py failed: $(tail -n 1 <<<"$out")"; return 0; }
+  verify_lines <<<"$out"
+}
+
 cmd_verify() {
-  local check="${1:-}"; shift || true
-  case "$check" in
-    pin) info "verify pin"; verify_pin ;;
-    pbm) info "verify pbm"; verify_pbm "$@" ;;
-    *) die "usage: ./om verify pin | pbm [<cluster>]" ;;
+  [[ $# -gt 0 ]] || die "usage: ./om verify pin | pbm [<cluster>] | server | estate | topology (several: ./om verify server estate topology)"
+  local check checks=()
+  case "$1" in
+    pin|pbm) checks=("$1") ;;
+    *) checks=("$@") ;;
   esac
+  for check in "${checks[@]}"; do
+    case "$check" in
+      pin) info "verify pin"; verify_pin ;;
+      pbm) info "verify pbm"; shift; verify_pbm "$@" ;;
+      server) info "verify server"; verify_server ;;
+      estate) info "verify estate"; verify_state estate ;;
+      topology) info "verify topology"; verify_state topology ;;
+      *) die "unknown check '$check': pin, pbm, server, estate or topology" ;;
+    esac
+  done
   if (( VERIFY_FAILS > 0 )); then
-    err "verify $check: FAIL ($VERIFY_FAILS)"
+    err "verify ${checks[*]}: FAIL ($VERIFY_FAILS)"
     exit 1
   fi
-  ok "verify $check: PASS"
+  ok "verify ${checks[*]}: PASS"
+}
+
+# ---------------------------------------------------------------------------
+# state: what the sandbox, PMM and Operations each say, for verify
+# ---------------------------------------------------------------------------
+
+# GETs a PMM path and prints the body when PMM answers 200; nothing otherwise.
+pmm_api_try() { # path
+  local out
+  local -a auth=(-u "$PMM_USER:$PMM_PASSWORD")
+  [[ -n "${OM_PMM_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $OM_PMM_API_KEY")
+  out="$(curl -sk -m 20 -w $'\n%{http_code}' "${auth[@]}" "https://localhost:$PMM_HTTPS_PORT$1" 2>/dev/null)" || return 0
+  if [[ "${out##*$'\n'}" == 200 ]]; then printf '%s' "${out%$'\n'*}"; fi
+}
+
+# Each source that does not answer leaves its file out; tools/om-state.py says so.
+state_collect() { # dir
+  local d="$1"
+  pmm_api_try /v1/inventory/nodes > "$d/pmm-nodes.json"
+  pmm_api_try /v1/inventory/agents > "$d/pmm-agents.json"
+  pmm_api_try /v1/inventory/services > "$d/pmm-services.json"
+  pmm_api_try /v1/server/version > "$d/pmm-version.json"
+  pmm_api topology > "$d/topology.json" 2>/dev/null || true
+  ( sep_query "select node_id, name, coalesce(executor_host, ''),
+      coalesce(cast(last_success_at as text), ''), coalesce(cast(failing_since as text), '')
+      from $(om_table om_host)" ) > "$d/sep-hosts.tsv" 2>/dev/null || rm -f "$d/sep-hosts.tsv"
+  ( sep_query "select service_id, node_id, coalesce(name, ''), coalesce(cast(port as text), '')
+      from $(om_table om_service)" ) > "$d/sep-services.tsv" 2>/dev/null || rm -f "$d/sep-services.tsv"
+}
+
+state_tool() { # mode -> tools/om-state.py on a fresh collection
+  local d rc=0
+  d="$(mktemp -d)"
+  state_collect "$d"
+  OM_PROFILES="${NODE_PROFILES[*]}" python3 "$ROOT/tools/om-state.py" "$1" "$d" || rc=$?
+  rm -rf "$d"
+  return "$rc"
 }
 
 # ---------------------------------------------------------------------------
