@@ -637,6 +637,58 @@ does not rebuild SEP's venv or the frontend's packages: when a branch changes th
 SSH host keys are kept in `~/.local/state/om/chaos-known_hosts` under each VM's CHAOS id,
 since CHAOS reuses addresses.
 
+### 8.2 End-to-end tests
+
+pmm-qa's Playwright tests run against this stack with `./om e2e`, here or on a CHAOS VM
+over `./om chaos ssh`:
+
+```bash
+./om e2e                                  # every test, pmm-qa at percona main
+./om e2e --grep @operations               # a subset, by Playwright's --grep
+./om e2e --ref someone:PMM-1234-tests     # that fork's branch of pmm-qa
+./om e2e -- --workers 2 tests/navigation.test.ts   # anything else Playwright takes
+```
+
+It holds the lease for the run. It first checks that the stack can be tested and stops on
+a FAIL (`--no-verify` skips that):
+
+| Check | |
+| --- | --- |
+| `./om verify server` | PMM ready, Grafana answers, PMM reaches PMM Extensions, PMM accepts SEP's Grafana token, both sides share one internal token, Operations is on; in the release stack, the running images are the ones `harness/release/versions.env` pins |
+| `./om verify estate` | every running sandbox node is a PMM node with a connected agent (and a service, for a database), and is in the Operations estate; rows Operations keeps for nodes PMM no longer has are warnings |
+| `./om verify topology` | the latest topology snapshot is fresh, and each running member's state, role, cluster and status match what its replica set reports |
+
+Then it clones pmm-qa into `pmm-qa/` (ignored here) on first use, checks out the branch
+`--ref` names, detached, and runs `npm ci` when its lock file changed. When Chromium
+cannot start for lack of system libraries, it installs them with passwordless sudo
+(as on CHAOS VMs) or stops with the command to run. A `pmm-qa/` on a
+branch or with changes is run as it is, which is how a test being written is tried. The
+report, the JSON and JUnit results, `env.json` and a `run.json` with the pmm-qa remote and
+commit, the workspace pin and the PMM and SEP commits are kept in
+`~/.local/state/om/e2e/reports/<time>/`.
+
+Tests read the stack from `~/.local/state/om/e2e/env.json` rather than hard-coding
+names: clusters and their members with PMM node and service IDs, empty install targets
+with their OS, the fault nodes, and which Operations features this PMM has (each true,
+false, or null when it could not tell). `harness/e2e-env.schema.json` is its contract.
+`./om e2e env` writes it on its own, with the `.env` pmm-qa reads (`PMM_UI_URL`,
+`ADMIN_PASSWORD`, and `OM_E2E_ENV`, the JSON's path), private to you.
+
+Two commands put the stack back between tests:
+
+```bash
+./om recycle pmm-client-rocky-node01 faults-crash   # those nodes back to new, in seconds
+OM_YES=1 ./om e2e reset                             # everything back to new, about 15 minutes
+```
+
+`recycle` takes install targets and fault nodes, not cluster members. It removes the
+node from PMM with everything registered on it, deletes its container, data volume and
+saved identity, starts it again from the image already on the host, and waits for a
+sweep to add the new node to the Operations estate. It reports, and leaves alone, what
+Operations still records about the old node. `e2e reset` is `./om reset data` and
+`./om bootstrap`, then the clusters and nodes that were running, Operations on, a sweep,
+and `./om verify pin` (when a pin is recorded) and `server`. Both refresh `env.json`.
+
 ## 9. Ports
 
 ```bash

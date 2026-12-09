@@ -8,11 +8,13 @@ docker. Usage: om-state.py <mode> <dir>, where mode is
   verify-estate    lines for ./om verify: every running node is in PMM and in
                    the Operations estate, and neither keeps rows for nodes gone
   verify-topology  lines for ./om verify: OM's topology matches rs.status()
+  env              the e2e topology JSON (schema_version 1) on stdout
 
 Of a container's environment only the keys in ENV_KEYS are read, so no password
 reaches the output. Verify lines are "<PASS|FAIL|WARN|info> <check> <text>".
 """
 
+import datetime
 import json
 import os
 import subprocess
@@ -272,11 +274,108 @@ def verify_topology(directory):
         say("PASS", "topology", "%d running member(s) match their sets: state, role, cluster, up" % checked)
 
 
+def git_sha(path):
+    out = run(["git", "-C", path, "rev-parse", "HEAD"])
+    return out.strip() if out else None
+
+
+def member_role(node):
+    if node.mongos:
+        return "mongos"
+    if node.arbiter:
+        return "arbiter"
+    if node.cluster_role in ("configsvr", "shardsvr"):
+        return node.cluster_role
+    if not node.replset:
+        return "standalone"
+    return {"PRIMARY": "primary", "SECONDARY": "secondary"}.get(node.state, (node.state or "unknown").lower())
+
+
+def os_release(node):
+    out = run(["docker", "exec", node.name, "sh", "-c", '. /etc/os-release && echo "$ID $VERSION_ID"'], timeout=10)
+    parts = (out or "").split()
+    return (parts + [None, None])[:2]
+
+
+def env_json(directory):
+    nodes = [n for n in sandbox() if n.running]
+    read_sets(nodes)
+    pmm = pmm_view(directory) or {"nodes": {}, "services": {}}
+    version = load(directory, "pmm-version.json") or {}
+    root = os.environ.get("OM_ROOT", ".")
+    capabilities = load(directory, "capabilities.json") or {}
+
+    clusters = {}
+    for node in nodes:
+        if not node.database or node.fault or not node.cluster:
+            continue
+        cluster = clusters.setdefault(node.cluster, {
+            "name": node.cluster,
+            "kind": "standalone",
+            "compose_profile": node.profile,
+            "mongodb_version": None,
+            "members": [],
+        })
+        if node.mongos or node.cluster_role:
+            cluster["kind"] = "sharded"
+        elif node.replset and cluster["kind"] == "standalone":
+            cluster["kind"] = "replicaset"
+        cluster["mongodb_version"] = cluster["mongodb_version"] or node.version
+        cluster["members"].append({
+            "service": node.service,
+            "node_name": node.name,
+            "pmm_node_id": pmm["nodes"].get(node.name),
+            "pmm_service_id": (pmm["services"].get(node.name) or {}).get("service_id"),
+            "role": member_role(node),
+            "replica_set": node.replset,
+            "host": node.name,
+            "port": node.port,
+        })
+
+    install_targets, fault_nodes = [], []
+    for node in nodes:
+        if node.fault:
+            fault_nodes.append({
+                "service": node.service,
+                "node_name": node.name,
+                "pmm_node_id": pmm["nodes"].get(node.name),
+                "fault": node.fault,
+            })
+        elif node.client:
+            os_id, os_version = os_release(node)
+            node_id = pmm["nodes"].get(node.name)
+            install_targets.append({
+                "service": node.service,
+                "node_name": node.name,
+                "pmm_node_id": node_id,
+                "os": {"ubuntu": "ubuntu", "rocky": "rocky"}.get(os_id, os_id),
+                "os_version": os_version,
+                "empty": not any(s.get("node_id") == node_id for s in pmm["services"].values()),
+            })
+
+    document = {
+        "schema_version": 1,
+        "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "build": {
+            "workspace": {"sha": git_sha(root), "pin": os.environ.get("OM_PIN") or None},
+            "pmm": {"sha": git_sha(os.path.join(root, "pmm")), "server_version": (version.get("server") or {}).get("full_version") or version.get("version")},
+            "sep": {"sha": git_sha(os.path.join(root, "SEP"))},
+        },
+        "pmm": {"url": os.environ.get("OM_PMM_URL")},
+        "capabilities": capabilities,
+        "clusters": [clusters[name] for name in sorted(clusters)],
+        "install_targets": install_targets,
+        "fault_nodes": fault_nodes,
+    }
+    json.dump(document, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+
+
 def main():
-    if len(sys.argv) != 3 or sys.argv[1] not in ("verify-estate", "verify-topology"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("verify-estate", "verify-topology", "env"):
         sys.exit(__doc__)
     mode, directory = sys.argv[1:]
-    {"verify-estate": verify_estate, "verify-topology": verify_topology}[mode](directory)
+    {"verify-estate": verify_estate, "verify-topology": verify_topology, "env": env_json}[mode](directory)
 
 
 if __name__ == "__main__":

@@ -35,6 +35,13 @@
 #                           default) or node02 as an arbiter (on). Switching a
 #                           cluster that has data rebuilds it: its containers and
 #                           data volumes go, its PMM identities and PBM volume stay
+#   ./om recycle <service>...
+#                           an install target or fault node back to new, for e2e
+#                           tests: its PMM node goes (forced, with services and
+#                           agents), then its container, data and saved identity,
+#                           and it starts again from the image on the host; then an
+#                           inventory sync and a probe sweep, waited for. Reports
+#                           what Operations still records about the old node
 #   ./om status             what is running, and on which ports
 #   ./om logs <comp> [-f]   show logs
 #   ./om build pmm          compile the PMM working tree into the running server
@@ -84,6 +91,25 @@
 #   ./om verify topology    OM's topology against each set's rs.status(): every running
 #                           member up, with its state, role and cluster. Several checks
 #                           run in one go: ./om verify server estate topology
+#   ./om e2e [--grep <pattern>] [--ref [<owner>:]<branch>] [--url <pmm url>]
+#            [--no-verify] [-- <playwright args>]
+#                           run pmm-qa's Playwright tests against this stack: verify
+#                           server, estate and topology first, then pmm-qa/ (cloned on
+#                           first use) at --ref (default percona main; a working copy
+#                           on a branch or with changes runs as it is), npm ci when its
+#                           lock changed, the .env below, and the report with the pin,
+#                           SHAs and pmm-qa remote kept in ~/.local/state/om/e2e/reports
+#   ./om e2e env [--url <pmm url>] [--print]
+#                           write ~/.local/state/om/e2e/env.json, what pmm-qa's tests
+#                           read about this stack (harness/e2e-env.schema.json): build
+#                           SHAs and pin, capabilities probed on the running PMM,
+#                           clusters and members with roles and PMM node IDs, install
+#                           targets, fault nodes. Beside it a private .env with
+#                           PMM_UI_URL, ADMIN_PASSWORD and OM_E2E_ENV
+#   ./om e2e reset          between suites: reset data (PMM's /srv, SEP's data, every
+#                           node's data), bootstrap, the same clusters and nodes back,
+#                           Operations on, an inventory sync and a sweep, verify pin (when
+#                           one is recorded) and server, and env.json refreshed
 #   ./om pbm storage <cluster> [s3|filesystem]
 #                           where the cluster's PBM keeps backups: the S3 store
 #                           (psmdb-s3, the default) or the cluster's own volume at
@@ -3558,6 +3584,21 @@ inv_cmd_run() {
   dim "watch it with: ./om inventory runs"
 }
 
+# A sweep, waited for: a node PMM has just registered enters the Operations estate
+# only when a sweep has probed it, and the scheduled one can be ten minutes away.
+inv_sweep_wait() { # [timeout seconds]  -> prints the sweep's final status
+  local id status="" i
+  id="$(sep_api om_inventory runs -X POST | jq -r '.run_id // .id // empty' 2>/dev/null)" || true
+  [[ -n "$id" ]] || return 1
+  for (( i = 0; i < ${1:-240}; i += 5 )); do
+    status="$(sep_api om_inventory "runs?limit=15" \
+      | jq -r --arg id "$id" '.[]? | select((.run_id // .id) == $id) | .status' 2>/dev/null)" || true
+    case "$status" in ""|pending|queued|running) sleep 5 ;; *) break ;; esac
+  done
+  printf '%s\n' "${status:-unknown}"
+  [[ "$status" == success || "$status" == partial ]]
+}
+
 # The estate as OM currently holds it: one line per host, its services indented
 # under it, and anything running that PMM has no service for called out.
 #
@@ -4257,12 +4298,13 @@ lease_check_command() { # cmd args...
   local cmd="${1:-}"; shift || true
   local what="./om $cmd${*:+ $*}"
   case "$cmd" in
-    bootstrap|setup|env|start|restart|reregister|build) lease_guard take "$what" ;;
+    bootstrap|setup|env|start|restart|reregister|recycle|build) lease_guard take "$what" ;;
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
     pin) if [[ "${1:-}" == use ]]; then lease_guard take "$what"; fi ;;
     arbiter) if [[ $# -ge 1 ]]; then lease_guard take "$what"; fi ;;
     verify) if [[ "${1:-}" == pbm ]]; then lease_guard take "$what"; fi ;;
+    e2e) if [[ "${1:-}" != env ]]; then lease_guard take "$what"; fi ;;
     pbm)
       case "${1:-}" in
         storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
@@ -4728,7 +4770,340 @@ cmd_verify() {
 }
 
 # ---------------------------------------------------------------------------
-# state: what the sandbox, PMM and Operations each say, for verify
+# recycle: an install target or fault node back to new, in seconds
+# ---------------------------------------------------------------------------
+#
+# For e2e tests that change a node (an install, an abort, a fault run): the node
+# leaves PMM with everything registered on it, its container, data volume and saved
+# identity go, and it comes back from the image already on the host, as a new node.
+# Cluster members are refused: an empty node00 would initiate a second set beside
+# the first. What Operations recorded about the old node is reported, not deleted.
+
+recycle_allowed() { # service -> 0 for client hosts and fault nodes
+  local p
+  for p in "${PSMDB_PROFILES[@]}"; do
+    [[ "$1" == "$p" || "$1" == "$p"-* ]] && return 1
+  done
+  [[ "$1" == "$CLIENT_PROFILE"-* || "$1" == "$CLIENT_ROCKY_PROFILE"-* || "$1" == "$FAULT_PROFILE"-* ]]
+}
+
+pmm_node_id() { # node name -> its PMM node id, or nothing
+  pmm_api_try /v1/inventory/nodes \
+    | jq -r --arg n "$1" '[.[]?[]? | select(.node_name == $n) | .node_id][0] // empty' 2>/dev/null || true
+}
+
+# Rows SEP keeps about a PMM node id, by table, one query each so one that fails
+# (a table on another SQLite file) hides nothing else. Read-only.
+recycle_leftovers() { # node id
+  local id="$1" label q n sep=""
+  local -a checks=(
+    "om_host|select count(*) from $(om_table om_host) where node_id = '$id'"
+    "om_service|select count(*) from $(om_table om_service) where node_id = '$id'"
+    "node|select count(*) from node where external_id = '$id'"
+    "service|select count(*) from service s join node n on s.node_id = n.id
+       where n.external_id = '$id' and s.retired_at is null"
+    "hostsystemobservation|select count(*) from hostsystemobservation o join node n on o.node_id = n.id
+       where n.external_id = '$id'"
+    "bootstrap_run|select count(*) from $(om_table bootstrap_run) where cast(hosts as text) like '%$id%'"
+  )
+  for q in "${checks[@]}"; do
+    label="${q%%|*}"
+    n="$( ( sep_query "${q#*|}" ) 2>/dev/null | head -n 1)" || true
+    [[ "$n" =~ ^[0-9]+$ && "$n" -gt 0 ]] || continue
+    printf '%s%s %s' "$sep" "$n" "$label"; sep=", "
+  done
+}
+
+recycle_one() { # service
+  local svc="$1" id image vol left i
+  image="$(psmdb_compose --profile "$svc" config --images "$svc" 2>/dev/null | head -n 1)"
+  [[ -n "$image" ]] || { err "$svc: not a service in psmdb/compose.yaml"; return 1; }
+  docker image inspect "$image" >/dev/null 2>&1 || { err "$svc: image $image is not on this host: ./om start $svc"; return 1; }
+
+  id="$(pmm_node_id "$svc")"
+  if [[ -n "$id" ]]; then
+    curl -sk -m 30 -o /dev/null -u "$PMM_USER:$PMM_PASSWORD" -X DELETE \
+      "https://localhost:$PMM_HTTPS_PORT/v1/inventory/nodes/$id?force=true" \
+      || { err "$svc: PMM did not remove node $id"; return 1; }
+    [[ -z "$(pmm_node_id "$svc")" ]] || { err "$svc: PMM still has node $id"; return 1; }
+    dim "$svc: removed PMM node $id with its services and agents"
+  fi
+
+  psmdb_compose --profile "$svc" rm -sf "$svc" >/dev/null 2>&1 || true
+  for vol in $(docker volume ls -q --filter label=com.docker.compose.project=psmdb-sandbox \
+                 --filter "label=com.docker.compose.volume=$svc-data"); do
+    docker volume rm "$vol" >/dev/null && dim "$svc: removed volume $vol"
+  done
+  docker run --rm --entrypoint rm -v psmdb-sandbox_agent-state:/s "$image" -rf "/s/$svc" >/dev/null 2>&1 \
+    || { err "$svc: could not clear its saved identity in the agent-state volume"; return 1; }
+
+  psmdb_compose --profile "$svc" up -d --pull never --no-deps "$svc" >/dev/null 2>&1 \
+    || { err "$svc: docker compose could not start it again"; return 1; }
+  for (( i = 0; i < 60; i++ )); do
+    docker exec "$svc" test -f /run/om-node-ready >/dev/null 2>&1 && break
+    sleep 3
+  done
+  if ! docker exec "$svc" test -f /run/om-node-ready >/dev/null 2>&1; then
+    err "$svc: not registered again after 180s: docker exec $svc journalctl -u pmm-agent -n 30"
+    return 1
+  fi
+  ok "$svc: back as PMM node $(pmm_node_id "$svc")"
+  if [[ -n "$id" ]]; then
+    left="$(recycle_leftovers "$id")"
+    [[ -z "$left" ]] || warn "$svc: Operations still has rows for the old node $id: $left"
+  fi
+}
+
+cmd_recycle() {
+  [[ $# -gt 0 ]] || die "usage: ./om recycle <service>...   e.g. pmm-client-rocky-node01 faults-crash"
+  local svc failed=0 url
+  for svc in "$@"; do
+    recycle_allowed "$svc" || die "$svc: recycle takes install targets and fault nodes; a cluster member would initiate a second set"
+  done
+  for svc in "$@"; do recycle_one "$svc" || failed=1; done
+  if [[ -f "$E2E_JSON" ]]; then
+    url="$(env_value "$E2E_DOTENV" PMM_UI_URL)"
+    if e2e_write_env "${url:-https://localhost:$PMM_HTTPS_PORT}"; then dim "refreshed $E2E_JSON (node IDs changed)"
+    else warn "could not refresh $E2E_JSON: ./om e2e env"; fi
+  fi
+  e2e_settle
+  return "$failed"
+}
+
+# ---------------------------------------------------------------------------
+# e2e: what pmm-qa's Operations tests read about this stack
+# ---------------------------------------------------------------------------
+#
+# The JSON is the contract with pmm-qa (harness/e2e-env.schema.json): tests read
+# names, node IDs and capabilities from it instead of hard-coding them. The .env
+# beside it carries what pmm-qa itself reads, and stays private.
+
+E2E_DIR="$STATE_DIR/e2e"
+E2E_JSON="$E2E_DIR/env.json"
+E2E_DOTENV="$E2E_DIR/.env"
+
+e2e_write_env() { # pmm url
+  mkdir -p "$E2E_DIR"
+  chmod 700 "$E2E_DIR"
+  OM_E2E_PMM_URL="${1%/}" state_tool env > "$E2E_JSON.new" || { rm -f "$E2E_JSON.new"; return 1; }
+  mv "$E2E_JSON.new" "$E2E_JSON"
+  # pmm-qa builds addresses as ${PMM_UI_URL}pmm-ui/..., so its URL ends in a slash.
+  ( umask 077
+    printf '# written by ./om e2e\nPMM_UI_URL=%s/\nADMIN_PASSWORD=%s\nOM_E2E_ENV=%s\n' \
+      "${1%/}" "$PMM_PASSWORD" "$E2E_JSON" > "$E2E_DOTENV" )
+}
+
+e2e_summary() {
+  jq -r '"\(.clusters | length) cluster(s), \([.clusters[].members[]] | length) member(s), \(.install_targets | length) install target(s), \(.fault_nodes | length) fault node(s); capabilities: \(.capabilities | to_entries | map(select(.value == true) | .key) | join(", "))"' "$E2E_JSON"
+}
+
+e2e_cmd_env() {
+  local print=0 url="https://localhost:$PMM_HTTPS_PORT"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --print) print=1 ;;
+      --url) url="${2:?--url needs a value}"; shift ;;
+      *) die "usage: ./om e2e env [--url <pmm url>] [--print]" ;;
+    esac
+    shift
+  done
+  e2e_write_env "$url" || die "could not write $E2E_JSON"
+  if [[ "$print" == 1 ]]; then cat "$E2E_JSON"; return 0; fi
+  ok "wrote $E2E_JSON"
+  dim "$(e2e_summary)"
+  dim "pmm-qa's .env: $E2E_DOTENV (PMM_UI_URL, ADMIN_PASSWORD, OM_E2E_ENV)"
+}
+
+# What a reset brings back: each running cluster, and each running client or fault
+# node by itself rather than its whole pool.
+e2e_running_nodes() {
+  local p
+  for p in "${PSMDB_PROFILES[@]}"; do
+    [[ "$(psmdb_running "$p")" -gt 0 ]] && printf '%s\n' "$p"
+  done
+  docker ps --format '{{.Names}}' | grep -E "^(($CLIENT_PROFILE|$CLIENT_ROCKY_PROFILE)-node[0-9]+|$FAULT_PROFILE-.+)\$" | sort || true
+}
+
+om_enable_operations() {
+  local code
+  code="$(docker exec "$PMM_CONTAINER" curl -s -o /dev/null -w '%{http_code}' -X PUT \
+    -H 'Content-Type: application/json' -d '{"enable_om": true}' \
+    127.0.0.1:7772/v1/server/settings </dev/null 2>/dev/null)" || true
+  [[ "$code" == 200 ]]
+}
+
+# PMM's inventory into SEP, then a sweep, so the estate holds every node now running.
+e2e_settle() {
+  local status
+  if inv_cmd_sync >/dev/null 2>&1; then ok "inventory synced"
+  else warn "the inventory sync failed: ./om inventory sync"; return 0; fi
+  if status="$(inv_sweep_wait)"; then ok "probe sweep: $status"
+  else warn "probe sweep: $status: ./om inventory runs"; fi
+}
+
+# Between suites: everything a test may have changed goes - PMM's /srv, SEP's data,
+# every node's data - and the same stack comes back. The Grafana token SEP held
+# named a service account in the old /srv; env_sep sees PMM reject it and mints one.
+e2e_cmd_reset() {
+  local -a again=()
+  local url
+  mapfile -t again < <(e2e_running_nodes)
+  warn "e2e reset deletes PMM's /srv, SEP's data and every sandbox node's data, then rebuilds"
+  dim "brings back: pmm, sep${again[*]:+, ${again[*]}}"
+  confirm "Go ahead?" || die "nothing changed (OM_YES=1 answers yes)"
+  cmd_reset data
+  # reset_state removed the SEP settings main() rendered; migrations need them.
+  release_mode || render_sep_settings
+  cmd_bootstrap
+  if [[ ${#again[@]} -gt 0 ]]; then cmd_start "${again[@]}"; fi
+  if om_enable_operations; then ok "Operations on"; else warn "could not turn Operations on"; fi
+  e2e_settle
+  if [[ -n "$(lease_pin)" ]]; then info "verify pin"; verify_pin; fi
+  info "verify server"
+  verify_server
+  if [[ -f "$E2E_DOTENV" ]]; then
+    url="$(env_value "$E2E_DOTENV" PMM_UI_URL)"
+    e2e_write_env "${url:-https://localhost:$PMM_HTTPS_PORT}" && dim "refreshed $E2E_JSON" \
+      || warn "could not refresh $E2E_JSON: ./om e2e env"
+  fi
+  if (( VERIFY_FAILS > 0 )); then err "e2e reset: the stack is back, but verify failed ($VERIFY_FAILS)"; exit 1; fi
+  ok "e2e reset: done"
+}
+
+PMM_QA_DIR="${PMM_QA_DIR:-$ROOT/pmm-qa}"
+PMM_QA_REPO=percona/pmm-qa
+
+# Puts pmm-qa at the ref a run asks for, or leaves a working copy alone.
+#   --ref <branch> or <owner>:<branch>   that branch of <owner>/pmm-qa (default owner
+#                                        percona), fetched and checked out detached
+#   no --ref                             percona main, unless the checkout is on a
+#                                        branch or has changes: then that, as it is,
+#                                        which is how a test being written is run
+# Sets QA_REMOTE (the URL it came from) and QA_SHA.
+e2e_pmm_qa() { # ref
+  local ref="$1" owner branch url
+  if [[ ! -d "$PMM_QA_DIR/.git" ]]; then
+    git clone -q --filter=blob:none "https://github.com/$PMM_QA_REPO.git" "$PMM_QA_DIR" \
+      || die "could not clone $PMM_QA_REPO"
+    git -C "$PMM_QA_DIR" checkout -q --detach
+  fi
+  if [[ -z "$ref" ]] && { git -C "$PMM_QA_DIR" symbolic-ref -q HEAD >/dev/null || [[ -n "$(git -C "$PMM_QA_DIR" status --porcelain)" ]]; }; then
+    QA_REMOTE="$(git -C "$PMM_QA_DIR" remote get-url origin 2>/dev/null || echo local)"
+    QA_SHA="$(git -C "$PMM_QA_DIR" rev-parse HEAD)"
+    dim "pmm-qa: the working copy as it is ($(git -C "$PMM_QA_DIR" rev-parse --abbrev-ref HEAD) ${QA_SHA:0:10}$([[ -n "$(git -C "$PMM_QA_DIR" status --porcelain)" ]] && echo ', with changes'))"
+    return 0
+  fi
+  [[ -z "$(git -C "$PMM_QA_DIR" status --porcelain)" ]] || die "pmm-qa has changes; commit or stash them before --ref $ref"
+  ref="${ref:-main}"
+  owner=percona branch="$ref"
+  if [[ "$ref" == *:* ]]; then owner="${ref%%:*}" branch="${ref#*:}"; fi
+  url="https://github.com/$owner/pmm-qa.git"
+  git -C "$PMM_QA_DIR" fetch -q "$url" "refs/heads/$branch" || die "no branch $branch on $url"
+  git -C "$PMM_QA_DIR" checkout -q --detach FETCH_HEAD || die "could not check out $owner:$branch"
+  QA_REMOTE="$url" QA_SHA="$(git -C "$PMM_QA_DIR" rev-parse HEAD)"
+  dim "pmm-qa: $owner:$branch at ${QA_SHA:0:10}"
+}
+
+# npm ci only when package-lock.json changed since the last install.
+e2e_npm() {
+  local dir="$PMM_QA_DIR/e2e_tests" want have
+  want="$(sha256sum "$dir/package-lock.json" | cut -c1-16)"
+  have="$(cat "$dir/node_modules/.om-lock" 2>/dev/null || true)"
+  if [[ "$want" != "$have" ]]; then
+    info "pmm-qa: npm ci"
+    ( cd "$dir" && npm ci --no-audit --no-fund --loglevel=error ) || die "npm ci failed in $dir"
+    echo "$want" > "$dir/node_modules/.om-lock"
+  fi
+  ( cd "$dir" && npx --no-install playwright install chromium >/dev/null ) \
+    || die "could not download Playwright's Chromium into ~/.cache/ms-playwright"
+  e2e_chromium_starts && return 0
+  if sudo -n true 2>/dev/null; then
+    info "Chromium lacks system libraries; installing them: sudo npx playwright install-deps chromium"
+    ( cd "$dir" && sudo -n env "PATH=$PATH" DEBIAN_FRONTEND=noninteractive \
+        npx --no-install playwright install-deps chromium ) > "$E2E_DIR/install-deps.log" 2>&1 \
+      || die "sudo npx playwright install-deps chromium failed; its output: $E2E_DIR/install-deps.log"
+    e2e_chromium_starts && return 0
+  fi
+  die "Chromium cannot start here ($E2E_CHROMIUM_ERR): cd $dir && sudo npx playwright install-deps chromium"
+}
+
+# A browser launch, the one thing a missing system library breaks before any test runs.
+e2e_chromium_starts() {
+  E2E_CHROMIUM_ERR="$(cd "$PMM_QA_DIR/e2e_tests" && node -e '
+require("@playwright/test").chromium.launch().then(b => b.close()).catch(e => {
+  const lines = e.message.split("\n");
+  console.log((lines.find(l => l.includes("error while loading")) || lines[0]).replace(/.*: error/, "error"));
+  process.exit(1);
+});' 2>&1)" && return 0
+  E2E_CHROMIUM_ERR="${E2E_CHROMIUM_ERR:0:160}"
+  return 1
+}
+
+e2e_cmd_run() {
+  local ref="" url="https://localhost:$PMM_HTTPS_PORT" check=1 rc=0 dir out started
+  local -x NPM_CONFIG_UPDATE_NOTIFIER=false
+  local -a pw=()
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --grep) pw+=(--grep "${2:?--grep needs a pattern}"); shift ;;
+      --ref) ref="${2:?--ref needs a branch}"; shift ;;
+      --url) url="${2:?--url needs a value}"; shift ;;
+      --no-verify) check=0 ;;
+      --) shift; pw+=("$@"); break ;;
+      *) die "unknown option '$1': ./om e2e [--grep <pattern>] [--ref [<owner>:]<branch>] [--url <pmm url>] [--no-verify] [-- <playwright args>]" ;;
+    esac
+    shift
+  done
+  command -v npm >/dev/null || die "npm not found; pmm-qa's tests need Node.js"
+
+  if [[ "$check" == 1 ]]; then
+    info "verify server estate topology"
+    verify_server
+    verify_state estate
+    verify_state topology
+    (( VERIFY_FAILS == 0 )) || die "the stack is not ready for tests ($VERIFY_FAILS FAIL above); --no-verify runs anyway"
+  fi
+  e2e_write_env "$url" || die "could not write $E2E_JSON"
+  e2e_pmm_qa "$ref"
+  e2e_npm
+
+  dir="$PMM_QA_DIR/e2e_tests"
+  if [[ -f "$dir/.env" ]] && ! head -n 1 "$dir/.env" | grep -q '^# written by ./om e2e'; then
+    die "$dir/.env is not one ./om wrote; move it away first"
+  fi
+  install -m 600 "$E2E_DOTENV" "$dir/.env"
+
+  started="$(date -u +%Y%m%dT%H%M%SZ)"
+  out="$E2E_DIR/reports/$started"
+  mkdir -p "$out"
+  rm -rf "$dir/playwright-report" "$dir/output"
+  info "pmm-qa: npx playwright test ${pw[*]}"
+  ( cd "$dir" && npx --no-install playwright test "${pw[@]}" ) || rc=$?
+  cp -r "$dir/playwright-report" "$out/html" 2>/dev/null || true
+  cp "$dir/output/results.json" "$dir/output/junit.xml" "$out/" 2>/dev/null || true
+  cp "$E2E_JSON" "$out/env.json"
+  jq -n --arg started "$started" --argjson rc "$rc" --arg remote "$QA_REMOTE" --arg sha "$QA_SHA" \
+    --arg dirty "$([[ -n "$(git -C "$PMM_QA_DIR" status --porcelain)" ]] && echo true || echo false)" \
+    --arg args "${pw[*]}" --slurpfile env "$E2E_JSON" \
+    '{started: $started, exit_code: $rc, playwright_args: $args,
+      pmm_qa: {remote: $remote, sha: $sha, dirty: ($dirty == "true")},
+      build: $env[0].build, capabilities: $env[0].capabilities}' > "$out/run.json"
+  if [[ "$rc" == 0 ]]; then ok "e2e: passed; report in $out"
+  else err "e2e: failed (playwright exit $rc); report in $out (html/index.html)"; fi
+  return "$rc"
+}
+
+cmd_e2e() {
+  case "${1:-}" in
+    env) shift; e2e_cmd_env "$@" ;;
+    reset) shift; e2e_cmd_reset "$@" ;;
+    run) shift; e2e_cmd_run "$@" ;;
+    *) e2e_cmd_run "$@" ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# state: what the sandbox, PMM and Operations each say, for verify and e2e env
 # ---------------------------------------------------------------------------
 
 # GETs a PMM path and prints the body when PMM answers 200; nothing otherwise.
@@ -4738,6 +5113,31 @@ pmm_api_try() { # path
   [[ -n "${OM_PMM_API_KEY:-}" ]] && auth=(-H "Authorization: Bearer $OM_PMM_API_KEY")
   out="$(curl -sk -m 20 -w $'\n%{http_code}' "${auth[@]}" "https://localhost:$PMM_HTTPS_PORT$1" 2>/dev/null)" || return 0
   if [[ "${out##*$'\n'}" == 200 ]]; then printf '%s' "${out%$'\n'*}"; fi
+}
+
+# Whether the running pmm-managed serves an OM route: true, false, or null when it
+# could not be asked. A route it lacks answers 404 "Endpoint not found"; one it has
+# answers about the zero ID instead. Probes only GETs and a cancel of no run.
+om_route() { # method path
+  local out code
+  local -a body=()
+  [[ "$1" == GET ]] || body=(-H 'Content-Type: application/json' -d '{}')
+  out="$(pmm_api "$2" -X "$1" "${body[@]}" -w $'\n%{http_code}' 2>/dev/null)" || { echo null; return 0; }
+  code="${out##*$'\n'}"
+  case "$code" in
+    404) if [[ "$out" == *"Endpoint not found"* ]]; then echo false; else echo true; fi ;;
+    2??|400|409|412) echo true ;;
+    *) echo null ;;
+  esac
+}
+
+state_capabilities() {
+  local z=00000000-0000-0000-0000-000000000000 on
+  on="$(pmm_api_try /v1/server/settings | jq -r '.settings.om_enabled // "null"' 2>/dev/null || true)"
+  printf '{"operations_enabled": %s, "automations": %s, "uninstall": %s, "abort_install": %s, "import": %s, "projects": %s}\n' \
+    "${on:-null}" "$(om_route GET operations)" "$(om_route GET "operations/$z/uninstallReport")" \
+    "$(om_route POST "inventory/bootstrap-runs/$z:cancel")" "$(om_route GET "operations/$z/importReport")" \
+    "$(om_route GET projects)"
 }
 
 # Each source that does not answer leaves its file out; tools/om-state.py says so.
@@ -4753,13 +5153,16 @@ state_collect() { # dir
       from $(om_table om_host)" ) > "$d/sep-hosts.tsv" 2>/dev/null || rm -f "$d/sep-hosts.tsv"
   ( sep_query "select service_id, node_id, coalesce(name, ''), coalesce(cast(port as text), '')
       from $(om_table om_service)" ) > "$d/sep-services.tsv" 2>/dev/null || rm -f "$d/sep-services.tsv"
+  if [[ "${2:-}" == capabilities ]]; then state_capabilities > "$d/capabilities.json"; fi
 }
 
 state_tool() { # mode -> tools/om-state.py on a fresh collection
   local d rc=0
   d="$(mktemp -d)"
-  state_collect "$d"
-  OM_PROFILES="${NODE_PROFILES[*]}" python3 "$ROOT/tools/om-state.py" "$1" "$d" || rc=$?
+  state_collect "$d" "$([[ "$1" == env ]] && echo capabilities)"
+  OM_PROFILES="${NODE_PROFILES[*]}" OM_ROOT="$ROOT" OM_PIN="$(lease_pin)" \
+    OM_PMM_URL="${OM_E2E_PMM_URL:-https://localhost:$PMM_HTTPS_PORT}" \
+    python3 "$ROOT/tools/om-state.py" "$1" "$d" || rc=$?
   rm -rf "$d"
   return "$rc"
 }
@@ -5491,6 +5894,7 @@ main() {
     stop)    cmd_stop "$@" ;;
     restart) cmd_restart "$@" ;;
     reregister) cmd_reregister "$@" ;;
+    recycle) cmd_recycle "$@" ;;
     arbiter) cmd_arbiter "$@" ;;
     status)  cmd_status ;;
     logs)    cmd_logs "$@" ;;
@@ -5506,6 +5910,7 @@ main() {
     lease)   cmd_lease "$@" ;;
     pin)     cmd_pin "$@" ;;
     verify)  cmd_verify "$@" ;;
+    e2e)     cmd_e2e "$@" ;;
     pbm)     cmd_pbm "$@" ;;
     chaos)   cmd_chaos "$@" ;;
     doctor)  cmd_doctor ;;

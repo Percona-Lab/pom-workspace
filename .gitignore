@@ -28,3 +28,6 @@ mongo_terraform_ansible/
 harness/sep-settings.yaml
 # Rendered by ./om start sep-backend from SEP/.env, minus the database credentials.
 harness/sep.env
+
+# pmm-qa's checkout, made by ./om e2e on every clone, CHAOS hosts included.
+pmm-qa/

@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Percona-Lab/pom-workspace/harness/e2e-env.schema.json",
+  "title": "OM e2e environment, written by ./om e2e env",
+  "description": "What a test may rely on about the running stack. Adding a field keeps schema_version 1; renaming or removing one, or changing its type, bumps it. No secrets.",
+  "type": "object",
+  "required": ["schema_version", "generated_at", "build", "pmm", "capabilities", "clusters", "install_targets", "fault_nodes"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "generated_at": {"type": "string", "format": "date-time"},
+    "build": {
+      "type": "object",
+      "required": ["workspace", "pmm", "sep"],
+      "properties": {
+        "workspace": {
+          "type": "object",
+          "required": ["sha", "pin"],
+          "properties": {
+            "sha": {"type": ["string", "null"]},
+            "pin": {"type": ["string", "null"], "description": "./om pin use's record; null when none"}
+          }
+        },
+        "pmm": {
+          "type": "object",
+          "required": ["sha", "server_version"],
+          "properties": {
+            "sha": {"type": ["string", "null"]},
+            "server_version": {"type": ["string", "null"], "description": "from the running server's /v1/server/version"}
+          }
+        },
+        "sep": {
+          "type": "object",
+          "required": ["sha"],
+          "properties": {"sha": {"type": ["string", "null"]}}
+        }
+      }
+    },
+    "pmm": {
+      "type": "object",
+      "required": ["url"],
+      "properties": {"url": {"type": "string"}}
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Probed on the running server, never read off a pin name. null: could not be asked.",
+      "required": ["operations_enabled", "automations", "uninstall", "abort_install"],
+      "additionalProperties": {"type": ["boolean", "null"]}
+    },
+    "clusters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "kind", "compose_profile", "mongodb_version", "members"],
+        "properties": {
+          "name": {"type": "string", "description": "the PMM cluster label; a replica set's name"},
+          "kind": {"enum": ["standalone", "replicaset", "sharded"]},
+          "compose_profile": {"type": ["string", "null"]},
+          "mongodb_version": {"type": ["string", "null"]},
+          "members": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["service", "node_name", "pmm_node_id", "role", "host", "port"],
+              "properties": {
+                "service": {"type": "string", "description": "the psmdb/compose.yaml service"},
+                "node_name": {"type": "string", "description": "the container, and the PMM node's name"},
+                "pmm_node_id": {"type": ["string", "null"]},
+                "pmm_service_id": {"type": ["string", "null"]},
+                "role": {"enum": ["primary", "secondary", "arbiter", "configsvr", "shardsvr", "mongos", "standalone", "startup", "startup2", "recovering", "rollback", "down", "unknown"]},
+                "replica_set": {"type": ["string", "null"]},
+                "host": {"type": "string"},
+                "port": {"type": "integer"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "install_targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["service", "node_name", "pmm_node_id", "os", "os_version"],
+        "properties": {
+          "service": {"type": "string"},
+          "node_name": {"type": "string"},
+          "pmm_node_id": {"type": ["string", "null"]},
+          "os": {"type": ["string", "null"], "description": "ubuntu or rocky"},
+          "os_version": {"type": ["string", "null"]},
+          "empty": {"type": "boolean", "description": "no MongoDB service registered on the node"}
+        }
+      }
+    },
+    "fault_nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["service", "node_name", "pmm_node_id", "fault"],
+        "properties": {
+          "service": {"type": "string"},
+          "node_name": {"type": "string"},
+          "pmm_node_id": {"type": ["string", "null"]},
+          "fault": {"type": "string", "description": "the service name after faults-"}
+        }
+      }
+    }
+  }
+}
