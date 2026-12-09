@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Checks that what the workspace's guides name exists.
 
-Agents act on CLAUDE.md, README.md, docs/, harness/agent-brief.md and psmdb/README.md as
-written, so a command or path that is gone sends them the wrong way. This reads those
-files and reports, as file:line, every
+Agents act on CLAUDE.md, README.md, docs/, harness/agent-brief.md, psmdb/README.md and the
+skills and rules in .claude/ as written, so a command or path that is gone sends them the
+wrong way. This reads those files and reports, as file:line, every
 
   ./om <sub>        that om's dispatch does not have
   make <target>     that no Makefile of the repository the line is about defines
@@ -37,6 +37,7 @@ GUIDES = [
     "psmdb/README.md",
     ".claude/settings.json",
     ".claude/skills/*/SKILL.md",
+    ".claude/rules/*.md",
 ]
 
 # Untracked working state, by design absent from a clone (see .gitignore).

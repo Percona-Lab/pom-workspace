@@ -20,6 +20,7 @@ After a clone: `git submodule update --init`, then `./om bootstrap`.
 |---|---|
 | Changing pmm | `pmm/AGENTS.md` and the `AGENTS.md` of each component you touch. Every rule binds |
 | Changing PMM Extensions | `SEP/.github/copilot-instructions.md` and `SEP/.github/instructions/*.instructions.md` (they bind), then `docs/sep-agents.md` |
+| MongoDB backup steps (`om_backup`, `shared/om`) | `.claude/rules/om-backup.md`, which loads by itself when a session here reads those files |
 | How the system fits together | `docs/topology.md` (Part 10: containers, networks, addresses), `docs/glossary.md` |
 | Running and checking the stack | `README.md`, `./om` |
 | Handing work to an unattended agent | `docs/delegating-to-an-agent.md`, `harness/agent-brief.md` |
