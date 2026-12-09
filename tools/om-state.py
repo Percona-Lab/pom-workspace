@@ -125,7 +125,7 @@ def pmm_view(directory):
     nodes = load(directory, "pmm-nodes.json")
     if not isinstance(nodes, dict):
         return None
-    view = {"nodes": {}, "agents": {}, "services": {}, "service_ids": set()}
+    view = {"nodes": {}, "agents": {}, "services": {}, "service_ids": set(), "by_node": {}}
     for kind in ("generic", "container"):
         for item in nodes.get(kind) or []:
             view["nodes"][item["node_name"]] = item["node_id"]
@@ -136,7 +136,13 @@ def pmm_view(directory):
             view["service_ids"].add(item["service_id"])
             if kind == "mongodb":
                 view["services"][item["service_name"]] = item
+                view["by_node"].setdefault(item.get("node_id"), item)
     return view
+
+
+def node_service(pmm, node):
+    """The MongoDB service PMM has on this node: by node ID, so no naming convention."""
+    return pmm["by_node"].get(pmm["nodes"].get(node.name)) or {}
 
 
 def sep_view(directory):
@@ -172,7 +178,7 @@ def verify_estate(directory):
             say("FAIL", node.name, "not registered in PMM: ./om reregister " + node.service)
         elif not pmm["agents"].get(node_id):
             say("FAIL", node.name, "pmm-agent is not connected to PMM")
-        elif node.database and not node.fault and node.name not in pmm["services"]:
+        elif node.database and not node.fault and not node_service(pmm, node):
             say("FAIL", node.name, "no MongoDB service in PMM: docker exec %s journalctl -u register" % node.name)
         else:
             continue
@@ -325,7 +331,8 @@ def env_json(directory):
             "service": node.service,
             "node_name": node.name,
             "pmm_node_id": pmm["nodes"].get(node.name),
-            "pmm_service_id": (pmm["services"].get(node.name) or {}).get("service_id"),
+            "pmm_service_id": node_service(pmm, node).get("service_id"),
+            "pmm_service_name": node_service(pmm, node).get("service_name"),
             "role": member_role(node),
             "replica_set": node.replset,
             "host": node.name,

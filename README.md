@@ -668,7 +668,7 @@ commit, the workspace pin and the PMM and SEP commits are kept in
 `~/.local/state/om/e2e/reports/<time>/`.
 
 Tests read the stack from `~/.local/state/om/e2e/env.json` rather than hard-coding
-names: clusters and their members with PMM node and service IDs, empty install targets
+names: clusters and their members with PMM node and service IDs and service names, empty install targets
 with their OS, the fault nodes, and which Operations features this PMM has (each true,
 false, or null when it could not tell). `harness/e2e-env.schema.json` is its contract.
 `./om e2e env` writes it on its own, with the `.env` pmm-qa reads (`PMM_UI_URL`,
@@ -678,7 +678,7 @@ Two commands put the stack back between tests:
 
 ```bash
 ./om recycle pmm-client-rocky-node01 faults-crash   # those nodes back to new, in seconds
-OM_YES=1 ./om e2e reset                             # everything back to new, about 15 minutes
+OM_YES=1 ./om e2e reset                             # everything back to new, about 5 minutes
 ```
 
 `recycle` takes install targets and fault nodes, not cluster members. It removes the

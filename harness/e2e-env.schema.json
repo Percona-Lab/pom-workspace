@@ -66,6 +66,7 @@
                 "node_name": {"type": "string", "description": "the container, and the PMM node's name"},
                 "pmm_node_id": {"type": ["string", "null"]},
                 "pmm_service_id": {"type": ["string", "null"]},
+                "pmm_service_name": {"type": ["string", "null"], "description": "the PMM service's name, which the Operations UI keys member rows by"},
                 "role": {"enum": ["primary", "secondary", "arbiter", "configsvr", "shardsvr", "mongos", "standalone", "startup", "startup2", "recovering", "rollback", "down", "unknown"]},
                 "replica_set": {"type": ["string", "null"]},
                 "host": {"type": "string"},
