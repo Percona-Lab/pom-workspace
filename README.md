@@ -658,8 +658,10 @@ over `./om chaos ssh`:
 ./om e2e -- --workers 2 tests/navigation.test.ts   # anything else Playwright takes
 ```
 
-It holds the lease for the run. It first checks that the stack can be tested and stops on
-a FAIL (`--no-verify` skips that):
+It takes the lease, or renews yours, and like every command that takes it keeps it after
+the run (4 hours by default), so the stack stays yours while you read the report or reset
+it: `./om lease release` hands it back. It first checks that the stack can be tested and
+stops on a FAIL (`--no-verify` skips that):
 
 | Check | |
 | --- | --- |
