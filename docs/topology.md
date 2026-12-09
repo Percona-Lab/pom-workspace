@@ -599,7 +599,7 @@ deprecated wiring.
 SEP's inventory starts empty. *Syncers* fill it on a schedule. Configured under
 `SEP.SYNCERS` in `settings.yaml`: `PMMSyncer`, `MySQLSyncer`, `SystemFactsSyncer`.
 
-`PMMSyncer` ([`SEP/app/sep/sync/syncers/pmm.py`](../SEP/app/sep/sync/syncers/pmm.py)) is
+`PMMSyncer` ([`SEP/app/extensions/sync/syncers/pmm.py`](../SEP/app/extensions/sync/syncers/pmm.py)) is
 the cross-repo one, and the whole reason these two repos share a workspace.
 
 ## Celery — the background clock
@@ -883,7 +883,7 @@ As configured by this workspace's `pmm/.env` and `om`:
 | `SEP/app/main.py` | the four-hats mount layout |
 | `SEP/settings.yaml` | apps, syncers, and the `development` block that points SEP at PMM's Postgres and Nomad |
 | `SEP/app/api/routes/oauth.py` | `/session/exchange` — the PMM session → SEP bearer swap |
-| `SEP/app/sep/sync/syncers/pmm.py` | the SEP→PMM inventory pull |
+| `SEP/app/extensions/sync/syncers/pmm.py` | the SEP→PMM inventory pull |
 | `SEP/app/sep/apps/om_inventory/{service,dispatch,mapping}.py` | the current end-to-end execution example |
 | `SEP/app/tasks/execution/executors/nomad/models.py` | job register, dispatch, log streaming |
 
@@ -891,13 +891,10 @@ As configured by this workspace's `pmm/.env` and `om`:
 
 Recorded rather than silently fixed, because each needs its own change:
 
-1. The root [`CLAUDE.md`](../CLAUDE.md) lists **Alertmanager** in PMM's backend stack.
-   There is no Alertmanager anywhere in `pmm/` — PMM 3 uses Grafana alerting.
-2. The root [`CLAUDE.md`](../CLAUDE.md) points `PMMSyncer` at
-   `SEP/app/sep/sync/syncers/pmm.py` — correct — but an older path
-   (`SEP/app/inventory/syncers/pmm.py`) still circulates in other docs. Also tracked in
-   [`../notes/sep-pmm-integration.md`](../notes/sep-pmm-integration.md) §7.
-3. SEP's own `README.md` carries several stale sections — PMM 2 instructions, a
+1. `PMMSyncer` has moved twice: older docs give `SEP/app/inventory/syncers/pmm.py` or
+   `SEP/app/sep/sync/syncers/pmm.py`; on SEP main it is
+   `SEP/app/extensions/sync/syncers/pmm.py`.
+2. SEP's own `README.md` carries several stale sections — PMM 2 instructions, a
    superseded `PLUGINS:` block, a setting that exists nowhere in the code. The full list
    is in [`../notes/sep-dev-quickstart.md`](../notes/sep-dev-quickstart.md) §6.
 

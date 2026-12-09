@@ -27,7 +27,7 @@ Settings → Secrets and variables → Actions.
 
 | secret | needed for | notes |
 |---|---|---|
-| `WORKSPACE_TOKEN` | **anything touching `pmm/` or `SEP/`** | PAT with `contents: read` on `plebioda/pmm` and `plebioda/SEP`. Add `contents: write` + `pull-requests: write` to let agent jobs push branches. |
+| `WORKSPACE_TOKEN` | **anything touching `pmm/` or `SEP/`** | PAT that can read `percona/pmm` and `percona/pmm-extensions`, the submodules' repositories. Add `contents: write` + `pull-requests: write` on the repositories agent jobs push branches to. |
 | `ANTHROPIC_API_KEY` | Claude, API billing | or ↓ |
 | `CLAUDE_CODE_OAUTH_TOKEN` | Claude, subscription billing | generate with `claude setup-token` |
 | `OPENAI_API_KEY`, `GEMINI_API_KEY` | other agents | optional, forwarded automatically |

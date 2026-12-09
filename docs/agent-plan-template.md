@@ -53,8 +53,8 @@ keep: name the ones that need the stack, because it can boot it.*
 cd SEP && make lint && make test
 ./om start pmm sep
 ./om build pmm
-./om pom topology              # expect: a row per service, no NULL versions
-curl -sk https://localhost:8443/v1/pom | jq .services[0]
+./om topology                  # expect: a row per service, no NULL versions
+./om verify server estate topology
 ```
 
 ## Decisions already made

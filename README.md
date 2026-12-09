@@ -93,7 +93,7 @@ auth provider wired up locally, so treat it as a UI-only view. See
 | --- | --- | --- |
 | Docker + `docker compose` **v2** plugin | any recent | everything (`docker-compose` v1 is not supported) |
 | `make` | any | both repos' build targets |
-| `python3` | 3.11.9+, `<3.14` (3.12 works) | SEP backend |
+| Python | 3.14 for SEP's venv, which `make venv` builds with `$PYTHON` (default `python3`): with uv, `uv python install 3.14` and `export PYTHON=$(uv python find 3.14)`; any `python3` for `./om`'s helpers | SEP backend, `./om` |
 | Node | **>= 22.22.0** | SEP frontend only |
 | `pnpm` | 11.1.3, via corepack | SEP frontend only |
 

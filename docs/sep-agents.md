@@ -1,75 +1,54 @@
-# SEP Development Guide for AI Agents
+# PMM Extensions (`SEP/`) for agents in this workspace
 
-> **Where this lives, and why.** Unlike [`pmm/AGENTS.md`](../pmm/AGENTS.md), which is
-> committed upstream in PMM's own repository, this guide is kept **here** in the
-> workspace. It was written for this setup and has never been part of SEP's tree, so
-> keeping it in the submodule left it untracked — one `git clean` from gone, and absent
-> on a fresh clone. If SEP upstream later adopts a guide of its own, prefer that one and
-> reduce this to the workspace-specific parts.
+`SEP/` is percona/pmm-extensions, which was called SEP. Its own rules come first and bind:
+`SEP/.github/copilot-instructions.md`, every file under `SEP/.github/instructions/`, and
+`SEP/CONTRIBUTING.md`. This page adds only what working on it from this workspace needs, and
+should shrink if the repository grows an `AGENTS.md` of its own.
 
-## Maintaining This Document
+## The code
 
-This file is read by AI agents working on the Services Enablement Platform (SEP). Keep this file accurate whenever altering project structure, dependencies, toolchains, build targets, or development conventions.
+Paths are relative to `SEP/`.
 
----
+- Python 3.14 (`requires-python = ">=3.14,<3.15"`), FastAPI, SQLModel and SQLAlchemy 2.0,
+  Alembic, Celery, Pydantic v2. Jobs run on PMM's Nomad.
+- `app/extensions/`: the product. Apps under `app/extensions/apps/<name>/`, among them
+  the Operations for MongoDB ones: `om_bootstrap` (installs), `om_inventory` (scans and
+  sweeps), `om_dbops`, `topology`, `backup_mongo`. PMM's inventory reaches it through
+  `app/extensions/sync/syncers/pmm.py`.
+- `app/inventory/`, `app/tasks/`, `app/core/`: inventory models, the task engine, settings.
+- `frontend/`: a pnpm workspace, React and TypeScript, linted with oxlint and knip.
+- `tests/` mirrors `app/` under `tests/app/`.
+- `sidecar/`: how PMM Extensions ships beside PMM.
 
-## Product Overview
+A new app starts from `make startapp`, never from a copy of an existing one. How apps work:
+`SEP/docs/explanation/app-framework.md`, `SEP/docs/reference/app-extension-points.md`,
+`SEP/docs/reference/scaffolder.md`.
 
-**SEP (Services Enablement Platform)** is an enterprise platform developed by Percona to enable management, automation, inventory synchronization, and service orchestration. It integrates directly with **PMM (Percona Monitoring & Management)** to pull infrastructure telemetry, node metrics, database facts, and execution jobs.
+## Commands
 
-### Primary Tech Stack
+Run in `SEP/`. `./om setup` creates the venv the first time.
 
-- **Backend**: Python 3.11+ (FastAPI, SQLModel / SQLAlchemy 2.0, Alembic, Celery, Pydantic v2, Uvicorn)
-- **Frontend**: TypeScript, React, PNPM Workspaces, Oxlint, Prettier
-- **Job Orchestration**: Celery (with Redis / SQL backend), HashiCorp Nomad
-- **Authentication**: Casdoor OAuth2 / OIDC integration
-- **Linting & Formatting**: Ruff (Python linter & formatter), djLint (HTML/Jinja template formatter), Oxlint/Oxfmt (Frontend)
-- **Type Checking**: Astral `ty` (local static type checker) & Pylance
+| Task | Command |
+|---|---|
+| Lint and format check | `make lint` (ruff check, ruff format --check) |
+| Format | `make format` |
+| Type check, as CI's blocking job | `make typecheck` |
+| What ty newly finds on your branch | `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` |
+| Tests | `make test`, or `PYTEST_PATHS=tests/app/... make test` |
+| Migrations | `make migrate`; new ones with `make makemigrations` |
+| Changelog fragment | `make changelog-add TICKET=PMM-NNNNN SECTION=fixed MSG="..."` |
 
----
+`typecheck-diff` is the check that catches what ruff and pytest let through; run it before
+pushing. A user-visible change needs a changelog fragment; CI, refactoring, tooling and
+documentation do not.
 
-## Workspace Structure & Architecture
+In this workspace SEP runs natively from `SEP/` under `./om start sep-backend`, so edits are
+live, and its database is in PMM's PostgreSQL (SQLite files instead with
+`OM_SEP_DB_DIR`). `./om inventory sql` queries it.
 
-```
-SEP/
-├── app/                        # Main FastAPI backend package
-│   ├── api/                    # API endpoints and FastAPI routes
-│   ├── core/                   # Core settings, db setup, auth, security
-│   ├── inventory/              # Host & service inventory models & syncers (PMMSyncer, MySQLSyncer)
-│   ├── sep/                    # SEP apps, backup syncers, system facts
-│   ├── tasks/                  # Celery background task queue models & runners
-│   ├── main.py                 # FastAPI application entrypoint
-│   └── celery.py               # Celery app initialization
-├── frontend/                   # React / TypeScript frontend (PNPM monorepo)
-├── scripts/                    # Maintenance & sync scripts
-├── tests/                      # Pytest test suite (asyncio, mock, fixtures)
-├── pyproject.toml              # Dependencies (Poetry), Ruff, Ty, Pytest config
-├── alembic.ini                 # DB Migration configuration
-├── Makefile                    # Standard developer workflow targets
-└── Dockerfile                  # Production container definition
-```
+## Commits and pull requests
 
----
-
-## Key Development Commands
-
-| Task | Command | Description |
-|------|---------|-------------|
-| **Setup Venv** | `make venv` | Create Python venv and install all dependencies via Poetry |
-| **Lint & Check Format** | `make lint` | Runs `ruff check .` and `djlint .` |
-| **Auto-Format Code** | `make format` | Runs `ruff format .` and `djlint . --reformat` |
-| **Run Unit Tests** | `make test` | Runs Pytest with asyncio and coverage |
-| **FastAPI Dev Server** | `make dev-backend` | Runs FastAPI server using venv Python |
-| **Frontend Dev Server** | `make dev-frontend` | Runs `pnpm dev` in `frontend/` |
-| **Database Migrations** | `make migrate` | Applies Alembic migrations across inventory, tasks, and sep DBs |
-| **Create Migration** | `make makemigrations` | Generates new Alembic migration script |
-| **Type Check** | `make typecheck` | Runs `ty check app` for static typing verification |
-
----
-
-## Code Conventions & Standards
-
-1. **Formatter & Linter**: Always use **Ruff** for Python files (`ruff check` and `ruff format`).
-2. **Type Hints**: All function signatures must include Python standard type annotations.
-3. **Database Operations**: Async SQLAlchemy 2.0 / SQLModel patterns are mandatory for database operations (`app/core/db.py`).
-4. **Error Handling**: Use standard FastAPI `HTTPException` with structured details; avoid broad silent try/except blocks.
+Commit subjects start with a type: `feat`, `fix`, `refactor`, `test`, `docs`, `chore`, `ci`
+or `build`. Pull requests target `main`, and their title starts with the ticket key and a
+colon (`PMM-NNNNN: what changed`). A ticketless internal change takes a conventional prefix
+instead, such as `fix(deps):`. The squash merge uses the PR title.

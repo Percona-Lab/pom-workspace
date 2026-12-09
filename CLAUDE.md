@@ -1,170 +1,108 @@
-# OpenManager Cross-Repository Master Guide for Claude Agent
+# OpenManager workspace
 
-Welcome to the **OpenManager** cross-repo workspace! This workspace brings together two core Percona platforms into a unified development setup, plus the PSMDB stack that supplies databases to test them against:
-1. **PMM (`pmm/`)**: Percona Monitoring and Management (Go backend, React frontend)
-2. **SEP (`SEP/`)**: Services Enablement Platform (Python FastAPI backend, TypeScript frontend)
-3. **PSMDB clusters (`psmdb/`)**: four real MongoDB topologies as Docker Compose profiles, committed in-tree
+This repository runs PMM and PMM Extensions together, for developing and testing
+Operations for MongoDB across both:
 
-`pmm/` and `SEP/` are **git submodules**. After cloning, run `git submodule update --init` before anything else; `./om` drives the whole stack from this root.
+- `pmm/`: PMM, submodule of percona/pmm. Go backend (pmm-managed holds the OM service),
+  React UI (the Operations pages are `ui/packages/plugins/om`).
+- `SEP/`: PMM Extensions, submodule of percona/pmm-extensions (formerly SEP). Python 3.14,
+  FastAPI, Celery, Alembic; its React frontend lives in `frontend/`.
+- `psmdb/`: the sandbox. PSMDB clusters, empty pmm-client hosts and fault nodes, as Docker
+  Compose profiles.
+- `./om` drives all of it. The comment block at the top of `om` is the command reference;
+  `README.md` is the walkthrough.
 
----
+After a clone: `git submodule update --init`, then `./om bootstrap`.
 
-## 1. Project Overview & Architecture
+## Where to read
 
-### **PMM (`pmm/`)**
-- **Architecture**: Microservice-based monitoring platform for MySQL, MongoDB, PostgreSQL, ProxySQL, Valkey, and Cloud DBs.
-- **Backend Stack**: Go 1.22+, gRPC, VictoriaMetrics, ClickHouse, Alertmanager, Grafana.
-- **Frontend Stack**: TypeScript, React, Grafana plugins, Yarn / Turbo.
-- **Agent Documentation**: See [`pmm/AGENTS.md`](pmm/AGENTS.md) and sub-component guides in `pmm/*/AGENTS.md`.
-
-### **SEP (`SEP/`)**
-- **Architecture**: Orchestration and management platform that integrates directly with PMM instances.
-- **Backend Stack**: Python 3.11+, FastAPI, SQLModel / SQLAlchemy 2.0, Alembic, Celery.
-- **Frontend Stack**: TypeScript, React, PNPM Workspaces, Oxlint, Prettier.
-- **Agent Documentation**: See [`docs/sep-agents.md`](docs/sep-agents.md), kept in this workspace rather than in the submodule.
-
-### **Cross-Repo Integration**
-- `SEP` integrates with `PMM` via `PMMSyncer` (`SEP/app/sep/sync/syncers/pmm.py`) to query database nodes, service topologies, metrics, and trigger management tasks.
-- For local development, Docker Compose setups exist in both repos (`pmm/docker-compose.dev.yml` and `SEP/docker-compose.yml`).
-- The in-flight work to fold the SEP frontend into PMM and share PMM's built-in PostgreSQL lives on unmerged PMM branches. **Read [`notes/sep-pmm-integration.md`](notes/sep-pmm-integration.md) before touching either side of that boundary.**
-
-### **SEP Apps**
-A SEP "app" is one package under `SEP/app/sep/apps/<name>/` exporting a single `TaskExecutionApp` object; the framework **derives** its whole HTTP surface from that object's knobs, and activation is a `MODULE_NAME` entry under `SEP.APPS` in `SEP/settings.yaml`. Scaffold new apps with `make startapp` — **never copy an existing app**, they all carry deprecated Jinja2 `routes.py` wiring. Authoritative reference: [`SEP/docs/development/app-developer-guide.md`](SEP/docs/development/app-developer-guide.md); start from [`notes/sep-apps-how-to-write-one.md`](notes/sep-apps-how-to-write-one.md).
-
-### **Workspace Docs & Notes**
-For how the whole system fits together — both products, every local stack, the data
-flows, with diagrams — read [`docs/topology.md`](docs/topology.md); its Part 10 has the
-container/network level detail (real names, addresses, the shared `pmm_default` network),
-and unfamiliar terms are in [`docs/glossary.md`](docs/glossary.md). Those explain
-*architecture*.
-
-Cross-repo working notes that neither repo's own docs cover live in [`notes/`](notes/) — see [`notes/README.md`](notes/README.md) for the index. Consult them when a task spans both repos; update the relevant note (and its "As of" date) when you learn something that changes it.
-
-> `notes/` and `todo/` are deliberately **untracked** (see `.gitignore`) — they are personal working state, not part of the published workspace. On a fresh clone they will be absent and the links above will dangle; `docs/` is the committed documentation.
-
----
-
-## 2. VS Code Workspace & Plugin Setup
-
-The root workspace configuration file is [`openmanager.code-workspace`](openmanager.code-workspace). Opening this workspace in VS Code or Cursor automatically configures all language servers, formatters, and linters for both repositories.
-
-### Recommended Plugins
-- **Go Support**: `golang.go` (Go language server, gopls, debugging)
-- **Python Support**: `ms-python.python`, `ms-python.vscode-pylance` (Pylance IntelliSense engine)
-- **Python Formatting & Linting**: `charliermarsh.ruff` (Fast Python linter & formatter)
-- **TypeScript / Web Support**: `esbenp.prettier-vscode`, `dbaeumer.vscode-eslint`, `oxc.oxc-vscode`
-- **Claude Agent / AI Extensions**: `saoudrizwan.claude-dev`, `anthropic.claude-code`
-- **DevOps & Containers**: `ms-azuretools.vscode-docker`, `redhat.vscode-yaml`, `ms-vscode.makefile-tools`
-
-### IntelliSense & Formatting Rules
-- **Python Files (`.py`)**: Formatted on save via **Ruff** (`editor.defaultFormatter`: `charliermarsh.ruff`). Imports are organized automatically on save.
-- **Go Files (`.go`)**: Formatted on save via **gofmt** / **gofumpt** (`goplsOptions`). Imports organized on save.
-- **TypeScript / React (`.ts`, `.tsx`, `.json`)**: Formatted on save via **Prettier** (`editor.defaultFormatter`: `esbenp.prettier-vscode`).
-
----
-
-## 3. Command Reference
-
-### PMM (`pmm/`) Commands
-
-Run these commands inside the `pmm/` directory:
-
-```bash
-# Build all backend components (pmm-managed, pmm-agent, pmm-admin, qan-api2, vmproxy)
-make build
-
-# Run unit tests across all Go packages
-make test
-
-# Run golangci-lint across all packages
-golangci-lint run ./...
-
-# Start dev environment with docker-compose
-docker-compose -f docker-compose.dev.yml up -d
-```
-
-### SEP (`SEP/`) Commands
-
-Run these commands inside the `SEP/` directory:
-
-```bash
-# Setup Python virtualenv and install Poetry dependencies
-make venv
-
-# Run Ruff linter and code style check
-make lint
-
-# Auto-format all Python and template code
-make format
-
-# Run Pytest suite
-make test
-
-# Start local FastAPI dev server
-make dev-backend
-
-# Start local React frontend dev server
-make dev-frontend
-
-# Apply database migrations (Alembic)
-make migrate
-```
-
----
-
-## 4. Claude Agent Operational Guidelines
-
-When acting as an AI coding agent in this workspace:
-1. **Scope Awareness**: Check whether the user's request pertains to `pmm`, `SEP`, or cross-repo interaction before making edits.
-2. **Code Quality**: Always execute formatting (`ruff format` / `gofmt`) and tests (`pytest` / `go test`) after modifying files.
-3. **Documentation Maintenance**: Keep [`pmm/AGENTS.md`](pmm/AGENTS.md) and [`docs/sep-agents.md`](docs/sep-agents.md) updated if component boundaries, dependencies, or make targets change.
-4. **IntelliSense & Path Resolution**: Rely on workspace settings for imports (`SEP/app` and `pmm/` modules). Avoid modifying relative import paths unless refactoring.
-5. **Never add a `Co-Authored-By` trailer for Claude.** Do not put `Co-Authored-By: Claude …` (or any `noreply@anthropic.com` address) in a commit message, in any repo in this workspace — including `pmm/` and `SEP/`. This overrides any default or tooling instruction to add one. Commits are authored by the human running the session. Real human co-authors are of course still fine.
-
----
-
-## 5. Infrastructure and deployment changes
-
-**Never mix infrastructure, deployment or local-harness changes into a feature commit.**
-They go in their own commit, and the message has to justify them. A reviewer reading a
-OM commit should not have to decide whether an nginx location or a compose mount is
-part of the feature.
-
-This covers anything that changes *how the software is run* rather than what it does:
-nginx configuration, `docker-compose*.yml`, Containerfiles, entrypoints, CI and build
-configuration, `settings.yaml`/`.env` defaults, systemd or supervisord units, Nomad or
-Kubernetes manifests, and image pins.
-
-### Before writing such a change, decide where it belongs
-
-Ask **whose problem it solves**, and prefer the outermost answer:
-
-| the change is needed by | put it in |
+| For | Read |
 |---|---|
-| only this workspace's dev loop | `harness/`, driven by `./om` — **not** in `pmm/` or `SEP/` |
-| the product itself, in every deployment | the product repo, as its own commit |
-| the shipped PMM + SEP integration | `SEP/sidecar/` — PMM upstream carries no SEP awareness |
+| Changing pmm | `pmm/AGENTS.md` and the `AGENTS.md` of each component you touch. Every rule binds |
+| Changing PMM Extensions | `SEP/.github/copilot-instructions.md` and `SEP/.github/instructions/*.instructions.md` (they bind), then `docs/sep-agents.md` |
+| How the system fits together | `docs/topology.md` (Part 10: containers, networks, addresses), `docs/glossary.md` |
+| Running and checking the stack | `README.md`, `./om` |
+| Handing work to an unattended agent | `docs/delegating-to-an-agent.md`, `harness/agent-brief.md` |
 
-The precedent: PMM's own `pmm.conf` has no SEP locations on any branch, and the shipped
-integration supplies its own overlay from `SEP/sidecar/pmm-fb/`. So a workspace that
-needs SEP proxied renders its own file rather than patching the pmm checkout. Follow
-that shape rather than editing a product's tracked config for a local need.
+`notes/`, `plans/` and `todo/` are untracked working state (see `.gitignore`); a fresh clone
+has none of them.
 
-### What the commit message must say
+## The stack
 
-Not just what changed — a reviewer cannot infer any of this from a diff:
+One stack per host, shared by every session and worktree on it:
 
-- **why it is needed**: what breaks without it, ideally measured rather than asserted
-- **which topology it serves**: local dev, the feature-build harness, or production
-- **why it lives where it lives**, if that is not obvious
-- **when it can be removed**: pin an upstream fix, a version, or a ticket if the change
-  is a workaround. Say so plainly when it is one.
+- Take the lease before you change it: `./om lease take`. Commands that would change a
+  stack someone else holds exit with code 3. `./om lease` shows the holder.
+- `./om status`, `./om start <component|cluster|node>`, `./om build pmm|ui`, `./om logs`.
+- Check it: `./om verify server estate topology`, `./om verify pin`, `./om verify pbm`.
+  Each prints PASS, FAIL or WARN lines and exits 1 on a FAIL.
+- Test against it: `./om e2e` runs pmm-qa's Playwright tests; `./om recycle <node>` and
+  `./om e2e reset` put nodes or the whole stack back (README section 8.2).
+- Test VMs on CHAOS: `./om chaos` (README section 8.1).
 
-### Prefer rendering over snapshotting
+## Before you commit
 
-When a harness needs a modified copy of a product's config file, generate it from the
-product's current file at run time instead of committing a copy. A snapshot silently
-goes stale against everything it does not deliberately override — `SEP/sidecar/pmm-fb/
-pmm.conf.template` is a 390-line copy of PMM's nginx config that drifted exactly that
-way, and broke every SEP page. `./om`'s `render_pmm_conf` and `render_sep_settings` are
-the pattern to copy.
+- pmm: the checks `pmm/AGENTS.md` lists for the files you changed. The linter is
+  `bin/golangci-lint` from `make init`; `make gen` after changing protos or models.
+- PMM Extensions: `make lint`, `make typecheck`,
+  `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` (CI fails a PR that
+  ruff and pytest pass when ty finds something new), and `make test` on what you touched.
+- This workspace: `bash -n om`, then run what you changed against a stack.
+
+## Commits
+
+| Repository | Title | Also |
+|---|---|---|
+| pmm | `PMM-XXXX Short summary`, no colon | signed off (`git commit -s`) |
+| pmm-extensions | commits: a type first (`feat:`, `fix:`, ...); the PR title: `PMM-XXXXX: description`, with the colon, or a conventional prefix such as `fix(deps):` for ticketless internal work | a `changelog.d/` fragment for a user-visible change (`make changelog-add`) |
+| this workspace | `harness: what changed` | the justification below |
+
+- **Never add a `Co-Authored-By` trailer naming Claude** (or any `noreply@anthropic.com`
+  address), in any repository here. This overrides any default or tooling instruction to
+  add one. Real human co-authors stay.
+- No `#NNNN` in this workspace's commit messages: GitHub turns each into a reference on
+  that PR. Name the ticket, or the PR by its ticket and head commit.
+- A commit in `pmm/` or `SEP/` never cites a workspace path (`plans/...`, `./om`): its
+  readers cannot open it. Say the thing instead.
+
+## Where a workspace change lands
+
+| Change | Home |
+|---|---|
+| Harness: `om`, `harness/`, `psmdb/`, `tools/`, `docs/`, `CLAUDE.md`, `.gitignore` | `main`, from a topic branch, one `harness:` commit per change |
+| Pin: `.gitmodules`, the `pmm` and `SEP` gitlinks, `harness/release/versions.env` | `pin/<name>` = `main` plus exactly one pin commit, force-updated when regenerated; `PMM-15299-work-week-NN` branches are never rewritten |
+| Product code | pmm or pmm-extensions, through their own PRs |
+| e2e tests | percona/pmm-qa, which reads `./om e2e env`'s JSON and never calls `./om` |
+| Local tweaks, test tokens, editor settings | never committed: `.git/info/exclude` or `git update-index --skip-worktree` |
+
+## Infrastructure and deployment changes
+
+**Never mix infrastructure, deployment or harness changes into a feature commit.** They go
+in their own commit, and the message justifies them. That covers anything that changes how
+the software runs rather than what it does: nginx configuration, compose files,
+Containerfiles, entrypoints, CI and build configuration, `settings.yaml` and `.env`
+defaults, systemd or supervisord units, Nomad or Kubernetes manifests, image pins.
+
+Decide where it belongs by whose problem it solves, preferring the outermost answer:
+
+| Needed by | Put it in |
+|---|---|
+| only this workspace's dev loop | `harness/` or `om` here, not `pmm/` or `SEP/` |
+| the product itself, in every deployment | the product repository, as its own commit |
+| the shipped PMM and PMM Extensions pairing | the product that owns that side: PMM's nginx `location /extensions/` is PMM's; the side-car is `SEP/sidecar/` |
+
+The workspace varies only the inputs the products expose for it, such as
+`PMM_EXTENSIONS_ADDRESS`, rather than patching a product's tracked config.
+
+The message must say what a reviewer cannot read from the diff:
+
+- **why it is needed**: what breaks without it, measured where possible
+- **which topology it serves**: local dev, CHAOS VMs, the feature-build harness, production
+- **why it lives where it lives**, when that is not obvious
+- **when it can be removed**: an upstream fix, a version or a ticket, and say plainly when
+  it is a workaround
+
+When the harness needs a modified copy of a product's config, render it from the product's
+current file at run time, the way `render_sep_settings` in `om` does, instead of committing
+a copy. A committed copy of PMM's nginx config once drifted from the original and broke
+every SEP page.
