@@ -135,8 +135,14 @@ SEP  → git@github.com:percona/pmm-extensions.git   @ main
 
 Any other combination - an epic's branches, a PR under test, a weekly bundle - is a
 pin branch: `main` plus one commit that moves only the submodule pointers (and, when
-needed, `harness/release/versions.env`). Pins point only at commits on percona/*, since
-`git submodule update` fetches from the URLs above.
+needed, `harness/release/versions.env` and `harness/pins/pmm-qa`). Pins point only at
+commits on percona/*, since `git submodule update` fetches from the URLs above.
+
+pmm-qa, whose tests `./om e2e` runs, is not a submodule: tests for a feature often live
+on a fork branch until they merge, and only hosts that run them need it. Its pin is the
+line `<owner>:<branch>@<sha>` in `harness/pins/pmm-qa`, with the sha on that branch of
+`github.com/<owner>/pmm-qa`. Main's says `percona:main@...` and moves when someone
+bumps it; whoever makes a pin sets the line for the tests that pin needs.
 
 They check out **detached** at the pinned commit, which is what you want for a
 reproducible setup. Check a branch out explicitly only if you intend to commit inside
@@ -646,7 +652,7 @@ pmm-qa's Playwright tests run against this stack with `./om e2e`, here or on a C
 over `./om chaos ssh`:
 
 ```bash
-./om e2e                                  # every test, pmm-qa at percona main
+./om e2e                                  # every test, pmm-qa at the pin's sha
 ./om e2e --grep @operations               # a subset, by Playwright's --grep
 ./om e2e --ref someone:PMM-1234-tests     # that fork's branch of pmm-qa
 ./om e2e -- --workers 2 tests/navigation.test.ts   # anything else Playwright takes
@@ -661,13 +667,15 @@ a FAIL (`--no-verify` skips that):
 | `./om verify estate` | every running sandbox node is a PMM node with a connected agent (and a service, for a database), and is in the Operations estate; rows Operations keeps for nodes PMM no longer has are warnings |
 | `./om verify topology` | the latest topology snapshot is fresh, and each running member's state, role, cluster and status match what its replica set reports |
 
-Then it clones pmm-qa into `pmm-qa/` (ignored here) on first use, checks out the branch
-`--ref` names, detached, and runs `npm ci` when its lock file changed. When Chromium
+Then it clones pmm-qa into `pmm-qa/` (ignored here) on first use, checks out the sha
+the pin records in `harness/pins/pmm-qa` (section 3), or the branch `--ref` names,
+detached, and runs `npm ci` when its lock file changed. `./om pin use` moves an existing,
+clean `pmm-qa/` to the pin's sha, and `./om verify pin` checks it. When Chromium
 cannot start for lack of system libraries, it installs them with passwordless sudo
 (as on CHAOS VMs) or stops with the command to run. A `pmm-qa/` on a
 branch or with changes is run as it is, which is how a test being written is tried. The
 report, the JSON and JUnit results, `env.json` and a `run.json` with the pmm-qa remote and
-commit, the workspace pin and the PMM and SEP commits are kept in
+commit, the pmm-qa ref the pin names and whether the run used it, the workspace pin and the PMM and SEP commits are kept in
 `~/.local/state/om/e2e/reports/<time>/`.
 
 Tests read the stack from `~/.local/state/om/e2e/env.json` rather than hard-coding

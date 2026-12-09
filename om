@@ -72,11 +72,13 @@
 #                           pmm and SEP gitlinks; list shows the ones upstream
 #   ./om pin use <name>     check pmm/ and SEP/ out at <name>'s (or pin/<name>'s)
 #                           gitlinks and record it; refuses commits that are on no
-#                           percona branch, and dirty trees it would move.
+#                           percona branch, and dirty trees it would move. A pmm-qa/
+#                           that exists moves to the pin's harness/pins/pmm-qa
+#                           (<owner>:<branch>@<sha>); none is cloned.
 #                           use --local records unpinned trees instead
-#   ./om verify pin         PASS/FAIL: pmm/ and SEP/ at the recorded pin, the pin
-#                           branch not moved since; reports dirty trees and the
-#                           workspace and pmm-qa (PMM_QA_DIR) commits
+#   ./om verify pin         PASS/FAIL: pmm/ and SEP/ at the recorded pin, and pmm-qa/
+#                           at its pmm-qa sha (WARN when not checked out); WARN when
+#                           the pin branch moved since; reports dirty trees
 #   ./om verify pbm [<cluster>]
 #                           PASS/FAIL: on each running replica set, PBM's agents
 #                           and storage, then a logical backup, a restore checked
@@ -95,10 +97,11 @@
 #            [--no-verify] [-- <playwright args>]
 #                           run pmm-qa's Playwright tests against this stack: verify
 #                           server, estate and topology first, then pmm-qa/ (cloned on
-#                           first use) at --ref (default percona main; a working copy
-#                           on a branch or with changes runs as it is), npm ci when its
-#                           lock changed, the .env below, and the report with the pin,
-#                           SHAs and pmm-qa remote kept in ~/.local/state/om/e2e/reports
+#                           first use) at --ref (default the pin's pmm-qa sha, else
+#                           percona main; a working copy on a branch or with changes
+#                           runs as it is), npm ci when its lock changed, the .env
+#                           below, and the report with the pin, SHAs, pmm-qa remote
+#                           and pinned ref kept in ~/.local/state/om/e2e/reports
 #   ./om e2e env [--url <pmm url>] [--print]
 #                           write ~/.local/state/om/e2e/env.json, what pmm-qa's tests
 #                           read about this stack (harness/e2e-env.schema.json): build
@@ -4493,6 +4496,31 @@ pin_gitlink() { # commit path -> the submodule commit it records
   git -C "$ROOT" ls-tree "$1" "$2" | awk '$2 == "commit" { print $3 }'
 }
 
+# The pmm-qa tests a pin runs are a record, not a submodule: they often live on a fork
+# branch until they merge, and only hosts that run tests need the repository.
+PIN_QA_FILE=harness/pins/pmm-qa
+PIN_QA_RE='^([A-Za-z0-9][A-Za-z0-9-]*):([A-Za-z0-9._/-]+)@([0-9a-f]{40})$'
+
+pin_qa_record() { # commit -> its <owner>:<branch>@<sha>, or nothing for an older pin
+  git -C "$ROOT" show "$1:$PIN_QA_FILE" 2>/dev/null \
+    | awk '!/^[[:space:]]*(#|$)/ { gsub(/[[:space:]]/, ""); print; exit }' || true
+}
+
+pin_qa_parse() { # record -> "owner branch sha", or fails on a malformed one
+  [[ "$1" =~ $PIN_QA_RE ]] || return 1
+  echo "${BASH_REMATCH[1]} ${BASH_REMATCH[2]} ${BASH_REMATCH[3]}"
+}
+
+pin_qa_fetch() { # owner branch sha -> fetched into pmm-qa/, and on that branch, or fails
+  local qa="${PMM_QA_DIR:-$ROOT/pmm-qa}"
+  git -C "$qa" fetch -q "https://github.com/$1/pmm-qa.git" "refs/heads/$2" 2>/dev/null || return 1
+  git -C "$qa" merge-base --is-ancestor "$3" FETCH_HEAD 2>/dev/null
+}
+
+pin_qa_dirty() { # -> how many tracked files of pmm-qa/ differ from HEAD
+  git -C "${PMM_QA_DIR:-$ROOT/pmm-qa}" status --porcelain --untracked-files=no 2>/dev/null | wc -l
+}
+
 # Pins take commits from the percona repos only, so any host can check them out.
 pin_reachable() { # pmm|SEP sha [fetch]
   local dir re remote
@@ -4509,16 +4537,17 @@ pin_dirty() { # pmm|SEP -> how many tracked files differ from HEAD
   git -C "$(pin_dir "$1")" status --porcelain --untracked-files=no 2>/dev/null | wc -l
 }
 
-pin_record() { # name branch commit pmm sep
+pin_record() { # name branch commit pmm sep [pmm-qa record]
   mkdir -p "$STATE_DIR"
-  printf '%s\nbranch=%s\ncommit=%s\npmm=%s\nSEP=%s\ncheckout=%s\nat=%s\n' \
-    "$1" "$2" "$3" "$4" "$5" "$ROOT" "$(date -u +%FT%TZ)" > "$PIN_FILE.tmp.$$"
+  printf '%s\nbranch=%s\ncommit=%s\npmm=%s\nSEP=%s\npmm_qa=%s\ncheckout=%s\nat=%s\n' \
+    "$1" "$2" "$3" "$4" "$5" "${6:-}" "$ROOT" "$(date -u +%FT%TZ)" > "$PIN_FILE.tmp.$$"
   mv -f "$PIN_FILE.tmp.$$" "$PIN_FILE"
   lease_refresh
 }
 
 pin_cmd_use() { # name | --local
-  local name="${1:-}" branch commit d sha moved=0
+  local name="${1:-}" branch commit d sha moved=0 qa_rec qa_owner="" qa_branch="" qa_sha="" qa_head=""
+  local qa="${PMM_QA_DIR:-$ROOT/pmm-qa}"
   local -A want=()
   [[ -n "$name" ]] || die "usage: ./om pin use <name> | --local"
   [[ -e "$PMM_DIR/.git" && -e "$SEP_DIR/.git" ]] \
@@ -4541,6 +4570,20 @@ pin_cmd_use() { # name | --local
       die "$d/ has uncommitted changes: commit or stash them, or keep them with ./om pin use --local"
     fi
   done
+  qa_rec="$(pin_qa_record "$commit")"
+  if [[ -n "$qa_rec" ]]; then
+    read -r qa_owner qa_branch qa_sha < <(pin_qa_parse "$qa_rec") \
+      || die "$branch's $PIN_QA_FILE says '$qa_rec', not <owner>:<branch>@<40-hex sha>"
+  fi
+  if [[ -n "$qa_sha" && -e "$qa/.git" ]]; then
+    qa_head="$(git -C "$qa" rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$qa_head" != "$qa_sha" ]]; then
+      (( $(pin_qa_dirty) == 0 )) \
+        || die "pmm-qa/ has uncommitted changes: commit or stash them before ./om pin use moves it"
+      pin_qa_fetch "$qa_owner" "$qa_branch" "$qa_sha" \
+        || die "$branch's pmm-qa ${qa_sha:0:10} is not on $qa_owner:$qa_branch (or the fetch failed)"
+    fi
+  fi
   for d in pmm SEP; do
     sha="$(git -C "$(pin_dir "$d")" rev-parse HEAD)"
     if [[ "$sha" == "${want[$d]}" ]]; then
@@ -4552,7 +4595,17 @@ pin_cmd_use() { # name | --local
     moved=1
     ok "$d: ${sha:0:10} -> ${want[$d]:0:10} $(git -C "$(pin_dir "$d")" log -1 --format=%s | cut -c1-60)"
   done
-  pin_record "$branch" "$branch" "$commit" "${want[pmm]}" "${want[SEP]}"
+  if [[ -z "$qa_rec" ]]; then
+    dim "pmm-qa: $branch records no pmm-qa ref; ./om e2e runs percona main"
+  elif [[ ! -e "$qa/.git" ]]; then
+    dim "pmm-qa: not checked out; ./om e2e clones it at $qa_owner:$qa_branch@${qa_sha:0:10}"
+  elif [[ "$qa_head" == "$qa_sha" ]]; then
+    ok "pmm-qa: ${qa_sha:0:10}, already the pin's ($qa_owner:$qa_branch)"
+  else
+    git -C "$qa" checkout -q --detach "$qa_sha" || die "could not check out ${qa_sha:0:10} in pmm-qa/"
+    ok "pmm-qa: ${qa_head:0:10} -> ${qa_sha:0:10} ($qa_owner:$qa_branch)"
+  fi
+  pin_record "$branch" "$branch" "$commit" "${want[pmm]}" "${want[SEP]}" "$qa_rec"
   ok "pin: recorded $branch for this host's stack"
   if (( moved )); then dim "what already runs keeps the old code until: ./om start pmm && ./om restart sep-backend"; fi
 }
@@ -4564,7 +4617,7 @@ pin_cmd_show() {
   fi
   info "pin: $(lease_pin)"
   local k
-  for k in commit pmm SEP checkout at; do
+  for k in commit pmm SEP pmm_qa checkout at; do
     if [[ -n "$(pin_field "$k")" ]]; then printf '  %-9s %s\n' "$k" "$(pin_field "$k")"; fi
   done
 }
@@ -4635,9 +4688,31 @@ verify_pin() {
     if (( n > 0 )); then vwarn "$d" "$n tracked file(s) differ from HEAD"; fi
   done
   vinfo workspace "$(git -C "$ROOT" log -1 --format='%h %s' | cut -c1-70)"
-  local qa="${PMM_QA_DIR:-$ROOT/pmm-qa}"
-  if [[ -e "$qa/.git" ]]; then vinfo pmm-qa "$(git -C "$qa" log -1 --format='%h %s' | cut -c1-70)"
-  else vinfo pmm-qa "not checked out (PMM_QA_DIR)"; fi
+  verify_pin_qa "$name" "$commit"
+}
+
+verify_pin_qa() { # pin-name commit
+  local qa="${PMM_QA_DIR:-$ROOT/pmm-qa}" rec owner branch want sha
+  rec="$(pin_field pmm_qa)"
+  if [[ -z "$rec" && "$1" != local && -n "$2" ]]; then rec="$(pin_qa_record "$2")"; fi
+  if [[ "$1" == local || -z "$rec" ]]; then
+    if [[ "$1" != local ]]; then vinfo pmm-qa "this pin records no pmm-qa ref (an older pin)"; fi
+    if [[ -e "$qa/.git" ]]; then vinfo pmm-qa "$(git -C "$qa" log -1 --format='%h %s' | cut -c1-70)"
+    else vinfo pmm-qa "not checked out (PMM_QA_DIR)"; fi
+    return 0
+  fi
+  if ! read -r owner branch want < <(pin_qa_parse "$rec"); then
+    vfail pmm-qa "the pin's record '$rec' is not <owner>:<branch>@<sha>"
+    return 0
+  fi
+  if [[ ! -e "$qa/.git" ]]; then
+    vwarn pmm-qa "not checked out; ./om e2e clones it at $owner:$branch@${want:0:10}"
+    return 0
+  fi
+  sha="$(git -C "$qa" rev-parse HEAD 2>/dev/null || true)"
+  if [[ "$sha" == "$want" ]]; then vpass pmm-qa "${sha:0:10}, the pin's ($owner:$branch)"
+  else vfail pmm-qa "HEAD ${sha:0:10}, the pin has ${want:0:10} ($owner:$branch): ./om pin use $1"; fi
+  if (( $(pin_qa_dirty) > 0 )); then vwarn pmm-qa "$(pin_qa_dirty) tracked file(s) differ from HEAD"; fi
 }
 
 # A logical backup, restore, delete and resync on each running replica set, by
@@ -4991,12 +5066,18 @@ PMM_QA_REPO=percona/pmm-qa
 # Puts pmm-qa at the ref a run asks for, or leaves a working copy alone.
 #   --ref <branch> or <owner>:<branch>   that branch of <owner>/pmm-qa (default owner
 #                                        percona), fetched and checked out detached
-#   no --ref                             percona main, unless the checkout is on a
-#                                        branch or has changes: then that, as it is,
-#                                        which is how a test being written is run
-# Sets QA_REMOTE (the URL it came from) and QA_SHA.
+#   no --ref                             the pin's record (harness/pins/pmm-qa), else
+#                                        percona main; but a checkout on a branch or
+#                                        with changes runs as it is, which is how a
+#                                        test being written is run
+# Sets QA_REMOTE (the URL it came from), QA_SHA, QA_PINNED (the pin's record, if any)
+# and QA_USED_PIN (true when the run is at it).
 e2e_pmm_qa() { # ref
-  local ref="$1" owner branch url
+  local ref="$1" owner branch url want=""
+  QA_PINNED="$(pin_field pmm_qa)" QA_USED_PIN=false
+  if [[ -z "$QA_PINNED" && "$(lease_pin)" != local && -n "$(pin_field commit)" ]]; then
+    QA_PINNED="$(pin_qa_record "$(pin_field commit)")"
+  fi
   if [[ ! -d "$PMM_QA_DIR/.git" ]]; then
     git clone -q --filter=blob:none "https://github.com/$PMM_QA_REPO.git" "$PMM_QA_DIR" \
       || die "could not clone $PMM_QA_REPO"
@@ -5009,14 +5090,27 @@ e2e_pmm_qa() { # ref
     return 0
   fi
   [[ -z "$(git -C "$PMM_QA_DIR" status --porcelain)" ]] || die "pmm-qa has changes; commit or stash them before --ref $ref"
-  ref="${ref:-main}"
-  owner=percona branch="$ref"
-  if [[ "$ref" == *:* ]]; then owner="${ref%%:*}" branch="${ref#*:}"; fi
+  if [[ -z "$ref" && -n "$QA_PINNED" ]]; then
+    read -r owner branch want < <(pin_qa_parse "$QA_PINNED") \
+      || die "the pin's pmm-qa record '$QA_PINNED' is not <owner>:<branch>@<sha>: ./om verify pin"
+  else
+    ref="${ref:-main}"
+    owner=percona branch="$ref"
+    if [[ "$ref" == *:* ]]; then owner="${ref%%:*}" branch="${ref#*:}"; fi
+  fi
   url="https://github.com/$owner/pmm-qa.git"
-  git -C "$PMM_QA_DIR" fetch -q "$url" "refs/heads/$branch" || die "no branch $branch on $url"
-  git -C "$PMM_QA_DIR" checkout -q --detach FETCH_HEAD || die "could not check out $owner:$branch"
+  if [[ -n "$want" ]]; then
+    if [[ "$(git -C "$PMM_QA_DIR" rev-parse HEAD)" != "$want" ]]; then
+      pin_qa_fetch "$owner" "$branch" "$want" || die "the pin's pmm-qa ${want:0:10} is not on $owner:$branch (or the fetch failed)"
+      git -C "$PMM_QA_DIR" checkout -q --detach "$want" || die "could not check out ${want:0:10} in pmm-qa/"
+    fi
+    QA_USED_PIN=true
+  else
+    git -C "$PMM_QA_DIR" fetch -q "$url" "refs/heads/$branch" || die "no branch $branch on $url"
+    git -C "$PMM_QA_DIR" checkout -q --detach FETCH_HEAD || die "could not check out $owner:$branch"
+  fi
   QA_REMOTE="$url" QA_SHA="$(git -C "$PMM_QA_DIR" rev-parse HEAD)"
-  dim "pmm-qa: $owner:$branch at ${QA_SHA:0:10}"
+  dim "pmm-qa: $owner:$branch at ${QA_SHA:0:10}$([[ "$QA_USED_PIN" == true ]] && echo ', the pin'"'"'s')"
 }
 
 # npm ci only when package-lock.json changed since the last install.
@@ -5098,10 +5192,12 @@ e2e_cmd_run() {
   cp "$dir/output/results.json" "$dir/output/junit.xml" "$out/" 2>/dev/null || true
   cp "$E2E_JSON" "$out/env.json"
   jq -n --arg started "$started" --argjson rc "$rc" --arg remote "$QA_REMOTE" --arg sha "$QA_SHA" \
+    --arg pinned "$QA_PINNED" --arg used "$QA_USED_PIN" \
     --arg dirty "$([[ -n "$(git -C "$PMM_QA_DIR" status --porcelain)" ]] && echo true || echo false)" \
     --arg args "${pw[*]}" --slurpfile env "$E2E_JSON" \
     '{started: $started, exit_code: $rc, playwright_args: $args,
-      pmm_qa: {remote: $remote, sha: $sha, dirty: ($dirty == "true")},
+      pmm_qa: {remote: $remote, sha: $sha, dirty: ($dirty == "true"),
+               pinned: (if $pinned == "" then null else $pinned end), used_pin: ($used == "true")},
       build: $env[0].build, capabilities: $env[0].capabilities}' > "$out/run.json"
   if [[ "$rc" == 0 ]]; then ok "e2e: passed; report in $out"
   else err "e2e: failed (playwright exit $rc); report in $out (html/index.html)"; fi

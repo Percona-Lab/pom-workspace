@@ -73,7 +73,7 @@ One stack per host, shared by every session and worktree on it:
 | Change | Home |
 |---|---|
 | Harness: `om`, `harness/`, `psmdb/`, `tools/`, `docs/`, `CLAUDE.md`, `.gitignore` | `main`, from a topic branch, one `harness:` commit per change |
-| Pin: `.gitmodules`, the `pmm` and `SEP` gitlinks, `harness/release/versions.env` | `pin/<name>` = `main` plus exactly one pin commit, force-updated when regenerated; `PMM-15299-work-week-NN` branches are never rewritten |
+| Pin: `.gitmodules`, the `pmm` and `SEP` gitlinks, `harness/release/versions.env`, `harness/pins/pmm-qa` | `pin/<name>` = `main` plus exactly one pin commit, force-updated when regenerated; `PMM-15299-work-week-NN` branches are never rewritten |
 | Product code | pmm or pmm-extensions, through their own PRs |
 | e2e tests | percona/pmm-qa, which reads `./om e2e env`'s JSON and never calls `./om` |
 | Local tweaks, test tokens, editor settings | never committed: `.git/info/exclude` or `git update-index --skip-worktree` |
