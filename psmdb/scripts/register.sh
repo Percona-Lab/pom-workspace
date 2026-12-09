@@ -42,6 +42,18 @@ log() { printf '[register] %s\n' "$*" >&2; }
 
 mark_ready() { : > "$READY_MARKER"; }
 
+# An arbiter holds no data, so no users either: root's password fails on it, and
+# PMM's connection check with it fails until pmm-agent learns to read an arbiter
+# without one. So an arbiter registers credential-free, as PMM's probe reads it.
+KIND=member
+case ",${RS_MEMBERS:-}," in
+    *",$(hostname):${MONGO_PORT}:arbiter,"*) KIND=arbiter ;;
+esac
+# What this node registered as, kept with its PMM identity, so a node that
+# `./om arbiter` turned into an arbiter or back registers again. Absent means a
+# member: every node registered with credentials before this file existed.
+KIND_FILE="${AGENT_STATE_DIR:-/srv/agent-state}/$(hostname)/om-registered-as"
+
 # Wait for the local server to answer. On a replica-set member this succeeds
 # before rs.initiate(), which is fine — pmm-admin only needs to connect.
 until mongosh --quiet --port "$MONGO_PORT" --eval 'db.adminCommand({ping:1})' \
@@ -53,13 +65,22 @@ until mongosh --quiet --port "$MONGO_PORT" --eval 'db.adminCommand({ping:1})' \
     sleep 3
 done
 
-# Wait for the root user, created once per cluster by cluster-init.sh.
-until mongosh --quiet --port "$MONGO_PORT" \
-        -u "$MONGO_ROOT_USER" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin \
-        --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; do
-    log "waiting for the ${MONGO_ROOT_USER} user ..."
-    sleep 5
-done
+# Wait for the root user, created once per cluster by cluster-init.sh. An arbiter
+# never gets it; it waits for the set's config to name it an arbiter instead.
+if [ "$KIND" = arbiter ]; then
+    until mongosh --quiet --port "$MONGO_PORT" --eval 'db.hello().arbiterOnly' 2>/dev/null \
+            | grep -q '^true$'; do
+        log "waiting to join ${REPLSET} as its arbiter ..."
+        sleep 5
+    done
+else
+    until mongosh --quiet --port "$MONGO_PORT" \
+            -u "$MONGO_ROOT_USER" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin \
+            --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; do
+        log "waiting for the ${MONGO_ROOT_USER} user ..."
+        sleep 5
+    done
+fi
 
 umask 077
 printf 'mongodb://%s:%s@127.0.0.1:%s/?authSource=admin\n' \
@@ -88,21 +109,29 @@ until pmm-admin status >/dev/null 2>&1; do
 done
 
 if pmm-admin list 2>/dev/null | grep -q "MongoDB[[:space:]]\+${PMM_SERVICE_NAME}\b"; then
-    log "${PMM_SERVICE_NAME} already registered"
-    mark_ready
-    exit 0
+    was="$(cat "$KIND_FILE" 2>/dev/null || echo member)"
+    if [ "$was" = "$KIND" ]; then
+        log "${PMM_SERVICE_NAME} already registered"
+        mark_ready
+        exit 0
+    fi
+    log "${PMM_SERVICE_NAME} was registered as ${was} and is now ${KIND}: registering it again"
+    pmm-admin remove mongodb "$PMM_SERVICE_NAME" >&2
 fi
 
 # --cluster is the SEP-visible grouping; --replication-set gives PMM's own
 # dashboards their rs dimension. An arbiter holds no data, so no QAN there.
 extra=()
 [ -n "$REPLSET" ] && extra+=(--replication-set="$REPLSET")
-[ "$ROLE" != "mongos" ] && extra+=(--query-source=profiler)
+if [ "$KIND" = arbiter ]; then
+    extra+=(--query-source=none)
+else
+    extra+=(--username="$MONGO_ROOT_USER" --password="$MONGO_ROOT_PASSWORD"
+        --authentication-database=admin)
+    [ "$ROLE" != "mongos" ] && extra+=(--query-source=profiler)
+fi
 
 pmm-admin add mongodb \
-    --username="$MONGO_ROOT_USER" \
-    --password="$MONGO_ROOT_PASSWORD" \
-    --authentication-database=admin \
     --cluster="$PMM_CLUSTER" \
     --environment="${PMM_ENVIRONMENT:-sandbox}" \
     --service-name="$PMM_SERVICE_NAME" \
@@ -110,5 +139,7 @@ pmm-admin add mongodb \
     --port="$MONGO_PORT" \
     "${extra[@]}" >&2
 
+mkdir -p "$(dirname "$KIND_FILE")"
+echo "$KIND" > "$KIND_FILE"
 mark_ready
-log "registered ${PMM_SERVICE_NAME} in cluster ${PMM_CLUSTER}"
+log "registered ${PMM_SERVICE_NAME} in cluster ${PMM_CLUSTER} as ${KIND}"

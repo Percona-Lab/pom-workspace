@@ -231,6 +231,12 @@ release it started on.
   `sh.addShard` refuses until `setDefaultRWConcern` is set. `cluster-init.sh`
   does it unconditionally before adding shards; without it the sharded profile
   comes up with zero shards and a mongos that looks healthy.
+- **Arbiters register without credentials.** An arbiter holds no users, so
+  root's password fails on it, and so does PMM's connection check until
+  pmm-agent learns to read an arbiter without one. `register.sh` adds an
+  arbiter (a `:arbiter` entry in `RS_MEMBERS`) with no credentials and no QAN,
+  once the set's config has reached it, and records the kind it registered as
+  next to the node's PMM identity: a node that changed kind is registered again.
 - **Stale PMM inventory.** `--force` on `pmm-agent setup` replaces a node of the
   same name, but services from a torn-down topology linger until removed in PMM.
 - **Restarting `pmm-agent` used to de-register the node's database.** `setup
@@ -273,7 +279,7 @@ release it started on.
 | `scripts/run-pmm-agent.sh` | waits for PMM, `pmm-agent setup`, then the agent |
 | `scripts/wait-pbm-uri.sh` | holds pbm-agent until `register.sh` has written `/etc/default/pbm-agent`; the agent does not run on a mongos, an arbiter or a standalone |
 | `scripts/cluster-init.sh` | `rs.initiate` + root user + PBM's user (`pbm`, PBM's documented roles) + PBM store; `sh.addShard` on a mongos |
-| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…`, writes `/root/.mongodb_uri` and `/etc/default/pbm-agent` (the `pbm` user, no database in the path) |
+| `scripts/register.sh` | `pmm-admin add mongodb --cluster=…` (credential-free on an arbiter), writes `/root/.mongodb_uri` and `/etc/default/pbm-agent` (the `pbm` user, no database in the path) |
 | `scripts/register-client.sh` | the same readiness marker, on a host with nothing to register |
 
 ---
