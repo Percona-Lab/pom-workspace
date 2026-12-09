@@ -80,7 +80,7 @@ docker compose --profile replicaset-cluster down -v         # containers *and* d
 | --- | --- | --- | --- |
 | `standalone` | no replication | 1 | `standalone` |
 | `replicaset-single` | 1-member replica set (has an oplog, so PBM works) | 1 | `replicaset-single` |
-| `replicaset-cluster` | 3 data-bearing members | 3 | `replicaset-cluster` |
+| `replicaset-cluster` | 3 data-bearing members, or 2 and an arbiter (`./om arbiter on`) | 3 | `replicaset-cluster` |
 | `sharded-cluster` | 2 mongos, 3 config, 2 shards of svr0/svr1/arb0 | 11 | `sharded-cluster` |
 | `pmm-client` | hosts with a PMM client and no database - §8 | 3 | none |
 
@@ -237,6 +237,13 @@ release it started on.
   arbiter (a `:arbiter` entry in `RS_MEMBERS`) with no credentials and no QAN,
   once the set's config has reached it, and records the kind it registered as
   next to the node's PMM identity: a node that changed kind is registered again.
+- **`./om arbiter on|off`** makes `replicaset-cluster-node02` an arbiter or a
+  data member again. It writes `OM_RS_CLUSTER_ARBITER=1` to `psmdb/.env`, which
+  compose reads by itself, so a later start, a reset or a hand-run `docker
+  compose` builds the same shape. A member's kind is fixed by `rs.initiate()`,
+  so switching a cluster that has data deletes its containers and data volumes
+  (after asking) and creates it again; its PMM identities, its PBM volume and
+  its backups on the S3 store stay.
 - **Stale PMM inventory.** `--force` on `pmm-agent setup` replaces a node of the
   same name, but services from a torn-down topology linger until removed in PMM.
 - **Restarting `pmm-agent` used to de-register the node's database.** `setup

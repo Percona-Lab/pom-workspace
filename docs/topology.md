@@ -232,7 +232,7 @@ flowchart TB
 | --- | --- | --- | --- |
 | `standalone` | no replication (no oplog, so PBM does little) | 1 | `standalone` |
 | `replicaset-single` | 1-member replica set — has an oplog, so PBM works | 1 | `replicaset-single` |
-| `replicaset-cluster` | 3 data-bearing members | 3 | `replicaset-cluster` |
+| `replicaset-cluster` | 3 data-bearing members, or 2 and an arbiter (`./om arbiter on`) | 3 | `replicaset-cluster` |
 | `sharded-cluster` | 2 `mongos`, 3 config, 2 shards of `svr0`/`svr1`/`arb0` | 11 | `sharded-cluster` |
 
 11 containers for the sharded cluster — one per node, no sidecars.

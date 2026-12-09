@@ -378,7 +378,7 @@ and no certificate handling.
 | --- | --- | --- |
 | `standalone` | no replication | 1 |
 | `replicaset-single` | 1-member replica set (has an oplog, so PBM works) | 1 |
-| `replicaset-cluster` | 3 data-bearing members | 3 |
+| `replicaset-cluster` | 3 data-bearing members, or 2 and an arbiter (`./om arbiter on`) | 3 |
 | `sharded-cluster` | 2 mongos, 3 config, 2 shards of svr0/svr1/arb0 | 11 |
 
 `clusters` (or `psmdb`) starts all four at once. On first use `./om` builds the node image

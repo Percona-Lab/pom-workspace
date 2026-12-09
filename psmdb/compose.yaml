@@ -203,7 +203,8 @@ x-replicaset-cluster-env: &replicaset-cluster-env
   MONGO_PORT: "27017"
   REPLSET: replicaset-cluster
   PMM_CLUSTER: replicaset-cluster
-  RS_MEMBERS: replicaset-cluster-node00:27017,replicaset-cluster-node01:27017,replicaset-cluster-node02:27017
+  # OM_RS_CLUSTER_ARBITER=1 in psmdb/.env (./om arbiter on) makes node02 an arbiter.
+  RS_MEMBERS: replicaset-cluster-node00:27017,replicaset-cluster-node01:27017,replicaset-cluster-node02:27017${OM_RS_CLUSTER_ARBITER:+:arbiter}
 
 x-sharded-cluster-cfg-env: &sharded-cluster-cfg-env
   <<: *node-env
@@ -322,7 +323,8 @@ services:
 
   # ── profile: rs-cluster ───────────────────────────────────────────────────
   # Three data-bearing members. The default target for rolling-upgrade work:
-  # secondaries first, primary last after a stepDown.
+  # secondaries first, primary last after a stepDown. `./om arbiter on` makes
+  # node02 an arbiter instead, the primary-secondary-arbiter shape.
   replicaset-cluster-node00:
     <<: *node
     profiles: [replicaset-cluster]
@@ -362,7 +364,9 @@ services:
       - *agent-state-mount
       - replicaset-cluster-node02-data:/var/lib/mongo
       - replicaset-cluster-pbm:/var/lib/pbm
-    environment: *replicaset-cluster-env
+    environment:
+      <<: *replicaset-cluster-env
+      PBM_ENABLED: "${OM_RS_CLUSTER_ARBITER:+0}"
 
   # ── profile: sharded-cluster ──────────────────────────────────────────────
   # omtest1 parity: 2 mongos, a 3-member config set, and two shards of

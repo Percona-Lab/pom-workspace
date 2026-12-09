@@ -1,1 +1,3 @@
 secrets/
+# Per-host knobs ./om writes, such as OM_RS_CLUSTER_ARBITER; compose reads it.
+.env

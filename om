@@ -31,6 +31,10 @@
 #                           explicit, destructive counterpart to start/stop/restart,
 #                           which keep the identity a node already has (see
 #                           psmdb/scripts/run-pmm-agent.sh)
+#   ./om arbiter [on|off]   replicaset-cluster with three data members (off, the
+#                           default) or node02 as an arbiter (on). Switching a
+#                           cluster that has data rebuilds it: its containers and
+#                           data volumes go, its PMM identities and PBM volume stay
 #   ./om status             what is running, and on which ports
 #   ./om logs <comp> [-f]   show logs
 #   ./om build pmm          compile the PMM working tree into the running server
@@ -2189,6 +2193,92 @@ stop_sandbox_node() {
 }
 
 # ---------------------------------------------------------------------------
+# arbiter - replicaset-cluster with an arbiter or without
+# ---------------------------------------------------------------------------
+#
+# A member's kind is fixed by rs.initiate(), so switching rebuilds the cluster.
+# The choice lives in psmdb/.env, which compose reads by itself, so every later
+# start, a reset and a hand-run `docker compose` build the same shape.
+
+ARBITER_CLUSTER=replicaset-cluster
+ARBITER_NODE=replicaset-cluster-node02
+ARBITER_VAR=OM_RS_CLUSTER_ARBITER
+
+arbiter_wanted() { grep -qx "$ARBITER_VAR=1" "$PSMDB_DIR/.env" 2>/dev/null; }
+
+arbiter_set() { # 1|0, keeping any other line of psmdb/.env
+  local f="$PSMDB_DIR/.env" rest=""
+  if [[ -f "$f" ]]; then rest="$(grep -v "^$ARBITER_VAR=" "$f" || true)"; fi
+  if [[ "$1" == 1 ]]; then rest="${rest:+$rest$'\n'}$ARBITER_VAR=1"; fi
+  if [[ -n "$rest" ]]; then printf '%s\n' "$rest" > "$f"; else rm -f "$f"; fi
+}
+
+arbiter_running() { # -> true or false from node02 itself, nothing when it is not up
+  docker exec "$ARBITER_NODE" mongosh --quiet --port 27017 \
+    --eval 'db.hello().arbiterOnly === true' </dev/null 2>/dev/null | tail -n 1 || true
+}
+
+arbiter_volumes() { # the cluster's data volumes; its PBM and agent-state volumes stay
+  docker volume ls -q --filter label=com.docker.compose.project=psmdb-sandbox \
+    | grep -E "_${ARBITER_CLUSTER}-node[0-9]+-data\$" || true
+}
+
+cmd_arbiter() {
+  local want="${1:-}" on have rebuild=0 was_up=0 vols=()
+  case "$want" in
+    "")
+      if arbiter_wanted; then
+        echo "$ARBITER_CLUSTER: node00 and node01 hold data, node02 is an arbiter"
+      else
+        echo "$ARBITER_CLUSTER: three data members (./om arbiter on makes node02 an arbiter)"
+      fi
+      have="$(arbiter_running)"
+      if [[ "$have" == true ]] && ! arbiter_wanted; then
+        warn "the running set still has node02 as an arbiter: ./om arbiter off rebuilds it"
+      elif [[ "$have" == false ]] && arbiter_wanted; then
+        warn "the running set still has node02 as a data member: ./om arbiter on rebuilds it"
+      fi
+      return 0 ;;
+    on) on=true ;;
+    off) on=false ;;
+    *) die "usage: ./om arbiter [on|off]" ;;
+  esac
+
+  mapfile -t vols < <(arbiter_volumes)
+  have="$(arbiter_running)"
+  if [[ -n "$have" ]]; then
+    [[ "$have" != "$on" ]] && rebuild=1
+  elif [[ ${#vols[@]} -gt 0 ]]; then
+    { [[ "$on" == true ]] && ! arbiter_wanted; } && rebuild=1
+    { [[ "$on" == false ]] && arbiter_wanted; } && rebuild=1
+  fi
+
+  if [[ "$rebuild" == 1 ]]; then
+    warn "$ARBITER_CLUSTER has data, and a member's kind is fixed when the set is created"
+    confirm "Delete its containers and data volumes and create it again?" \
+      || die "left as it was (OM_YES=1 answers yes)"
+  fi
+  if [[ "$on" == true ]]; then arbiter_set 1; else arbiter_set 0; fi
+  if [[ "$rebuild" == 0 ]]; then
+    ok "$ARBITER_CLUSTER: arbiter $want"
+    [[ -n "$have" ]] || dim "the cluster gets that shape when it is created: ./om start $ARBITER_CLUSTER"
+    return 0
+  fi
+
+  [[ "$(docker inspect -f '{{.State.Running}}' "${ARBITER_CLUSTER}-node00" 2>/dev/null)" == true ]] && was_up=1
+  info "$ARBITER_CLUSTER: removing its containers and ${#vols[@]} data volume(s)"
+  psmdb_compose --profile "$ARBITER_CLUSTER" rm -sf >/dev/null 2>&1 || true
+  [[ ${#vols[@]} -eq 0 ]] || docker volume rm "${vols[@]}" >/dev/null
+  if [[ "$was_up" == 1 ]]; then
+    start_sandbox_node "$ARBITER_CLUSTER"
+  else
+    dim "it was not running; ./om start $ARBITER_CLUSTER creates it with the new shape"
+  fi
+  ok "$ARBITER_CLUSTER: arbiter $want"
+  dim "PBM starts on the S3 store again; earlier backups stay there and in the cluster's PBM volume"
+}
+
+# ---------------------------------------------------------------------------
 # ports — what each stack publishes onto the host
 # ---------------------------------------------------------------------------
 #
@@ -4140,6 +4230,7 @@ lease_check_command() { # cmd args...
     stop|reset) lease_guard use "$what" ;;
     topology) if [[ "${1:-}" == run ]]; then lease_guard take "$what"; fi ;;
     pin) if [[ "${1:-}" == use ]]; then lease_guard take "$what"; fi ;;
+    arbiter) if [[ $# -ge 1 ]]; then lease_guard take "$what"; fi ;;
     verify) if [[ "${1:-}" == pbm ]]; then lease_guard take "$what"; fi ;;
     pbm)
       case "${1:-}" in
@@ -5241,6 +5332,7 @@ main() {
     stop)    cmd_stop "$@" ;;
     restart) cmd_restart "$@" ;;
     reregister) cmd_reregister "$@" ;;
+    arbiter) cmd_arbiter "$@" ;;
     status)  cmd_status ;;
     logs)    cmd_logs "$@" ;;
     build)   cmd_build "$@" ;;
