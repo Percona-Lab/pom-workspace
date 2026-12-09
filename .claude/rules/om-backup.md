@@ -20,8 +20,10 @@ the `om_backup` app. The step contract, dispatch, executor adapter and file serv
   (`PBM_MONGODB_URI`, which the `pbm` CLI reads). Never on a command line, in step arguments,
   job environment or metadata, URLs, step output, results, logs or error messages. Facts and
   results say "set", "changed" or "not set", never a value and never a hash of one.
-- **Nothing secret in `config_sha256`** or any other hash PMM stores: drop secret-bearing
-  fields before hashing, and fail closed on a field you cannot classify.
+- **Nothing secret in `config_sha256`** or any other hash PMM stores, not even hashed. Hash
+  an allowlist of classified non-secret fields: a field nobody has classified, a new PBM
+  field included, stays out of the hash rather than going in by default. Name what the
+  allowlist leaves out, so drift there is a known blind spot.
 - **`pbm config` output is masked, so never feed it back.** It prints stored keys as `***`,
   and `pbm config --file` replaces the whole document, credentials included: feeding the
   output back stores `***` as the key. Apply the full desired document with
