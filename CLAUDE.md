@@ -49,6 +49,8 @@ One stack per host, shared by every session and worktree on it:
   worktree (skill `sep-check`). By hand: `make lint`, `make typecheck`,
   `BASE_SHA=$(git merge-base origin/main HEAD) make typecheck-diff` (CI fails a PR that
   ruff and pytest pass when ty finds something new), and `make test` on what you touched.
+  Before a PR leaves draft, the `sep-reviewer` agent reviews the range against the
+  checkout's own review rules (`.claude/agents/sep-reviewer.md`).
 - This workspace: `bash -n om`; `harness/check-guides` after changing a guide or removing a
   command or path one names; then run what you changed against a stack.
 

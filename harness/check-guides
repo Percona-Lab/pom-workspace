@@ -38,6 +38,7 @@ GUIDES = [
     ".claude/settings.json",
     ".claude/skills/*/SKILL.md",
     ".claude/rules/*.md",
+    ".claude/agents/*.md",
 ]
 
 # Untracked working state, by design absent from a clone (see .gitignore).
