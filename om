@@ -956,6 +956,21 @@ grafana_mint_token() { # sets GRAFANA_TOKEN / GRAFANA_ERROR
   GRAFANA_TOKEN="$token"
 }
 
+# True when the running PMM rejects a token; false when it accepts it or cannot say.
+#
+# A token outlives the PMM it was minted on whenever /srv goes (`./om reset data`, a
+# removed volume): its service account goes with Grafana's database. SEP/.env still
+# holds it, PMM answers 401 "Auth method is not service account token", and SEP's
+# inventory stays empty while nothing logs an error. The token goes to curl on stdin,
+# so it never shows in the process list.
+grafana_token_rejected() { # token
+  grafana_wait || return 1
+  local code
+  code="$(printf 'Authorization: Bearer %s\n' "$1" | curl -sk -m 10 -o /dev/null \
+    -w '%{http_code}' -H @- "https://localhost:$PMM_HTTPS_PORT/v1/inventory/nodes" 2>/dev/null)" || true
+  [[ "$code" == 401 ]]
+}
+
 # Renders pmm/.env as upstream's .env.dev.example with harness/pmm-env.example
 # overlaid, so a key this workspace does not override tracks upstream instead of
 # being pinned to whatever it said the day someone copied the file.
@@ -1051,9 +1066,15 @@ env_sep() { # mode: create | refresh
   # the file predates ENCRYPTION_KEY becoming required (SEP-1972). Either one
   # is worth completing even in create mode - which otherwise leaves an
   # existing file alone.
-  local unfinished=0
+  local unfinished=0 stale=0
   [[ -z "$existing_token" || "$existing_token" == "@grafana-token" ]] && unfinished=1
   [[ -z "$existing_enc_key" || "$existing_enc_key" == "@encryption-key" ]] && unfinished=1
+  if [[ -n "$existing_token" && "$existing_token" != "@grafana-token" ]] \
+     && grafana_token_rejected "$existing_token"; then
+    stale=1
+    unfinished=1
+    warn "PMM rejects SEP/.env's Grafana token: its service account went with PMM's data"
+  fi
 
   if [[ -f "$out" ]]; then
     if [[ "$mode" == create ]]; then
@@ -1074,7 +1095,7 @@ env_sep() { # mode: create | refresh
   internal="$(env_value "$PMM_DIR/.env" PMM_EXTENSIONS_TOKEN)"
   [[ -n "$internal" ]] || die "PMM_EXTENSIONS_TOKEN is not in pmm/.env - run ./om env first"
 
-  if [[ -n "$existing_token" && "$existing_token" != "@grafana-token" ]]; then
+  if [[ "$stale" == 0 && -n "$existing_token" && "$existing_token" != "@grafana-token" ]]; then
     token="$existing_token"
     dim "kept the existing Grafana service account token"
   elif grafana_mint_token; then
@@ -1107,6 +1128,7 @@ env_sep() { # mode: create | refresh
     dim "fix it with ./om env once PMM is up"
   else
     ok "SEP/.env rendered from harness/sep-env.example"
+    [[ "$stale" == 0 ]] || dim "a running SEP still holds the old token: ./om restart sep-backend"
   fi
 }
 
