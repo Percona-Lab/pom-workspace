@@ -3604,9 +3604,19 @@ inv_cmd_run() {
 # A sweep, waited for: a node PMM has just registered enters the Operations estate
 # only when a sweep has probed it, and the scheduled one can be ten minutes away.
 inv_sweep_wait() { # [timeout seconds]  -> prints the sweep's final status
-  local id status="" i
-  id="$(sep_api om_inventory runs -X POST | jq -r '.run_id // .id // empty' 2>/dev/null)" || true
-  [[ -n "$id" ]] || return 1
+  local id="" status="" i out=""
+  # A sweep the schedule started holds the hosts (409), or SEP has not yet seen Operations
+  # turned on (503): both pass, so retry, and the sweep then covers what the sync just added.
+  for (( i = 0; i < ${1:-240}; i += 10 )); do
+    out="$(sep_api om_inventory runs -X POST 2>/dev/null)" || true
+    id="$(jq -r '.run_id // .id // empty' <<<"$out" 2>/dev/null)" || true
+    [[ -z "$id" ]] || break
+    sleep 10
+  done
+  if [[ -z "$id" ]]; then
+    printf 'not started (%s)\n' "$(jq -r '.detail // .message // empty' <<<"$out" 2>/dev/null || true)"
+    return 1
+  fi
   for (( i = 0; i < ${1:-240}; i += 5 )); do
     status="$(sep_api om_inventory "runs?limit=15" \
       | jq -r --arg id "$id" '.[]? | select((.run_id // .id) == $id) | .status' 2>/dev/null)" || true
