@@ -86,7 +86,8 @@
 #                           restore rewrites the set's data, so it takes the lease
 #   ./om verify server      PASS/FAIL: PMM ready, Grafana, PMM Extensions through PMM,
 #                           SEP's Grafana token accepted, one internal token, Operations
-#                           on; in release mode the images versions.env names
+#                           on, the public address PMM stores is PMM_PUBLIC_ADDRESS; in
+#                           release mode the images versions.env names
 #   ./om verify estate      every running node in PMM (agent connected, databases as
 #                           services) and in the Operations estate, probed; warns on
 #                           rows either keeps for nodes and services that are gone
@@ -4818,9 +4819,18 @@ verify_server() {
     fi
   fi
 
-  v="$(pmm_api_try /v1/server/settings | jq -r '.settings.om_enabled // false' 2>/dev/null || true)"
+  t="$(pmm_api_try /v1/server/settings)"
+  v="$(jq -r '.settings.om_enabled // false' <<<"$t" 2>/dev/null || true)"
   if [[ "$v" == true ]]; then vpass operations "on in PMM's settings"
   else vfail operations "off in PMM's settings (a new PMM starts with it off): turn it on in PMM's settings"; fi
+  # An empty stored address orphans every service in a sweep; some pmm-qa suites leave it so.
+  want="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PMM_CONTAINER" | sed -n 's/^PMM_PUBLIC_ADDRESS=//p')"
+  have="$(jq -r '.settings.pmm_public_address // empty' <<<"$t" 2>/dev/null || true)"
+  if [[ -z "$want" || -z "$t" ]]; then :
+  elif [[ "$have" == "$want" ]]; then vpass address "PMM's public address is $want, as PMM_PUBLIC_ADDRESS says"
+  else
+    vfail address "PMM stores public address '${have}', PMM_PUBLIC_ADDRESS is '$want': docker exec $PMM_CONTAINER curl -s -X PUT -H 'Content-Type: application/json' -d '{\"pmm_public_address\": \"$want\"}' 127.0.0.1:7772/v1/server/settings"
+  fi
 }
 
 verify_lines() { # reads "<PASS|FAIL|WARN|info> <check> <text>" lines
