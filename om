@@ -5280,7 +5280,8 @@ state_collect() { # dir
   pmm_api_try /v1/server/version > "$d/pmm-version.json"
   pmm_api topology > "$d/topology.json" 2>/dev/null || true
   ( sep_query "select node_id, name, coalesce(executor_host, ''),
-      coalesce(cast(last_success_at as text), ''), coalesce(cast(failing_since as text), '')
+      coalesce(cast(last_success_at as text), ''), coalesce(cast(failing_since as text), ''),
+      coalesce(last_error_code, '')
       from $(om_table om_host)" ) > "$d/sep-hosts.tsv" 2>/dev/null || rm -f "$d/sep-hosts.tsv"
   ( sep_query "select service_id, node_id, coalesce(name, ''), coalesce(cast(port as text), '')
       from $(om_table om_service)" ) > "$d/sep-services.tsv" 2>/dev/null || rm -f "$d/sep-services.tsv"

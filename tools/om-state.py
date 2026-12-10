@@ -24,6 +24,9 @@ PROJECT = "psmdb-sandbox"
 ENV_KEYS = {"REPLSET", "ROLE", "PMM_CLUSTER", "MONGO_PORT", "RS_MEMBERS", "OM_NODE_FAULT", "CLUSTER_ROLE"}
 PROFILES = os.environ.get("OM_PROFILES", "").split()
 FAULT_PREFIX = "faults-"
+# Fault nodes whose scan fails by design, with the code it fails with (psmdb/compose.yaml).
+SCAN_FAULTS = {"no-pypi": "environment_setup_failed", "no-python": "environment_setup_failed",
+               "crash": "scan_crashed", "silent": "no_output", "hang": "timed_out"}
 
 
 def run(argv, timeout=30):
@@ -146,7 +149,8 @@ def node_service(pmm, node):
 
 
 def sep_view(directory):
-    hosts = rows(directory, "sep-hosts.tsv", ["node_id", "name", "executor_host", "last_success_at", "failing_since"])
+    hosts = rows(directory, "sep-hosts.tsv",
+                 ["node_id", "name", "executor_host", "last_success_at", "failing_since", "last_error_code"])
     services = rows(directory, "sep-services.tsv", ["service_id", "node_id", "name", "port"])
     if hosts is None:
         return None
@@ -201,6 +205,19 @@ def verify_estate(directory):
             continue
         host = sep["hosts"].get(node_id)
         level = "WARN" if node.fault else "FAIL"
+        expected = SCAN_FAULTS.get(node.fault)
+        if host and expected:
+            code = host["last_error_code"]
+            if code == expected:
+                say("info", node.name, "fails its scan as designed (%s)" % code)
+            elif code:
+                say(level, node.name, "fails its scan with %s, its fault should give %s" % (code, expected))
+            elif host["last_success_at"]:
+                say(level, node.name, "answered its last scan, but its fault should fail it with %s: ./om recycle %s"
+                    % (expected, node.service))
+            else:
+                say(level, node.name, "not scanned yet; its fault should fail it with %s: ./om inventory run" % expected)
+            continue
         if not host:
             say(level, node.name, "not in the Operations estate yet: ./om inventory sync, then ./om inventory run")
         elif not host["last_success_at"]:
