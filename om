@@ -196,7 +196,8 @@
 #   ./om inventory run      queue a sweep (Nomad jobs; tens of seconds)
 #   ./om inventory sync     refresh SEP inventory from PMM (after a rebuild)
 #   ./om inventory settle   a sync, then a sweep waited for: every running node is in
-#                           the estate when it returns (exit 1 if either fails)
+#                           the estate when it returns (exit 1 if either fails); one
+#                           more sweep when a scheduled one was skipped behind it
 #   ./om inventory sql <q>  psql against the om schema
 #   ./om inventory api <p>  any /api/apps/om_inventory path, e.g.
 #                           `api hosts?has_service=false`, `api hosts/<id> -X DELETE`
@@ -3823,6 +3824,17 @@ inv_cmd_settle() { # [timeout seconds]
   done
   if status="$(inv_sweep_wait "${1:-240}")"; then ok "probe sweep: $status"
   else err "probe sweep: $status: ./om inventory runs"; return 1; fi
+  # A scheduled tick during that sweep is recorded skipped, and the pages show the newest run.
+  if inv_newest_skipped_behind_scan; then
+    info "a scheduled sweep was skipped behind this one; sweeping again so the newest run is a real one"
+    if status="$(inv_sweep_wait "${1:-240}")"; then ok "probe sweep: $status"
+    else err "probe sweep: $status: ./om inventory runs"; return 1; fi
+  fi
+}
+
+inv_newest_skipped_behind_scan() {
+  sep_api om_inventory "runs?limit=1" 2>/dev/null | jq -e '(.[0] // {})
+    | .status == "skipped" and ((.error // "") | startswith("A scan is already running"))' >/dev/null 2>&1
 }
 
 cmd_inventory() {
