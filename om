@@ -1095,6 +1095,7 @@ PY
 # The Grafana token cannot exist before PMM does, so a cold workspace gets a file
 # with everything else in it and a warning. Re-running after `./om start pmm` fills
 # it in, which is the only ordering that can work.
+SEP_ENV_HOST_KEYS=(CELERY__WORKER_CONCURRENCY)
 env_sep() { # mode: create | refresh
   local mode="$1" out="$SEP_DIR/.env"
   [[ -f "$SEP_ENV_TEMPLATE" ]] || die "missing $SEP_ENV_TEMPLATE"
@@ -1163,6 +1164,12 @@ env_sep() { # mode: create | refresh
   sed -e "s|@sep-password|$sep_pw|g" -e "s|@pmm-sep-token|$internal|g" \
       -e "s|@grafana-token|$token|g" -e "s|@encryption-key|$enc_key|g" \
       "$SEP_ENV_TEMPLATE" > "$out.tmp" || die "rendering $out failed"
+  # Keys a host adds on top of the template, such as chaos deploy's worker cap, survive a re-render.
+  local key value
+  for key in "${SEP_ENV_HOST_KEYS[@]}"; do
+    value="$(env_value "$out" "$key")"
+    if [[ -n "$value" ]] && ! grep -q "^$key=" "$out.tmp"; then printf '%s=%s\n' "$key" "$value" >> "$out.tmp"; fi
+  done
   mv "$out.tmp" "$out"
 
   if [[ "$token" == "@grafana-token" ]]; then
