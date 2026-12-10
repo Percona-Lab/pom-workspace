@@ -652,11 +652,16 @@ pmm-qa's Playwright tests run against this stack with `./om e2e`, here or on a C
 over `./om chaos ssh`:
 
 ```bash
-./om e2e                                  # every test, pmm-qa at the pin's sha
-./om e2e --grep @operations               # a subset, by Playwright's --grep
+./om e2e                                  # the Operations tests, pmm-qa at the pin's sha
+./om e2e --grep Fleet                     # a subset of them, by Playwright's --grep
 ./om e2e --ref someone:PMM-1234-tests     # that fork's branch of pmm-qa
-./om e2e -- --workers 2 tests/navigation.test.ts   # anything else Playwright takes
+./om e2e --all -- tests/navigation.test.ts   # another suite: --all, then Playwright's args
 ```
+
+It runs pmm-qa's `tests/operations` and nothing else unless `--all` is given. Other suites
+change PMM's settings to test them: one empties PMM's public address, after which every
+sweep answers no host until it is set back. A `--grep` matches test titles anywhere, so
+without the scope `--grep fault` also ran every test whose title says "default".
 
 It takes the lease, or renews yours, and like every command that takes it keeps it after
 the run (4 hours by default), so the stack stays yours while you read the report or reset

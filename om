@@ -93,15 +93,17 @@
 #   ./om verify topology    OM's topology against each set's rs.status(): every running
 #                           member up, with its state, role and cluster. Several checks
 #                           run in one go: ./om verify server estate topology
-#   ./om e2e [--grep <pattern>] [--ref [<owner>:]<branch>] [--url <pmm url>]
+#   ./om e2e [--grep <pattern>] [--all] [--ref [<owner>:]<branch>] [--url <pmm url>]
 #            [--no-verify] [-- <playwright args>]
-#                           run pmm-qa's Playwright tests against this stack: verify
-#                           server, estate and topology first, then pmm-qa/ (cloned on
-#                           first use) at --ref (default the pin's pmm-qa sha, else
-#                           percona main; a working copy on a branch or with changes
-#                           runs as it is), npm ci when its lock changed, the .env
-#                           below, and the report with the pin, SHAs, pmm-qa remote
-#                           and pinned ref kept in ~/.local/state/om/e2e/reports
+#                           run pmm-qa's Operations tests (tests/operations, so a
+#                           --grep reaches nothing else; --all runs every suite, and
+#                           some of those reset PMM's settings) against this stack:
+#                           verify server, estate and topology first, then pmm-qa/
+#                           (cloned on first use) at --ref (default the pin's pmm-qa
+#                           sha, else percona main; a working copy on a branch or with
+#                           changes runs as it is), npm ci when its lock changed, the
+#                           .env below, and the report with the pin, SHAs, pmm-qa
+#                           remote and pinned ref kept in ~/.local/state/om/e2e/reports
 #   ./om e2e env [--url <pmm url>] [--print]
 #                           write ~/.local/state/om/e2e/env.json, what pmm-qa's tests
 #                           read about this stack (harness/e2e-env.schema.json): build
@@ -4975,6 +4977,7 @@ cmd_recycle() {
 E2E_DIR="$STATE_DIR/e2e"
 E2E_JSON="$E2E_DIR/env.json"
 E2E_DOTENV="$E2E_DIR/.env"
+E2E_SCOPE=tests/operations
 
 e2e_write_env() { # pmm url
   mkdir -p "$E2E_DIR"
@@ -5149,17 +5152,18 @@ require("@playwright/test").chromium.launch().then(b => b.close()).catch(e => {
 }
 
 e2e_cmd_run() {
-  local ref="" url="https://localhost:$PMM_HTTPS_PORT" check=1 rc=0 dir out started
+  local ref="" url="https://localhost:$PMM_HTTPS_PORT" check=1 all=0 rc=0 dir out started
   local -x NPM_CONFIG_UPDATE_NOTIFIER=false
   local -a pw=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --grep) pw+=(--grep "${2:?--grep needs a pattern}"); shift ;;
+      --all) all=1 ;;
       --ref) ref="${2:?--ref needs a branch}"; shift ;;
       --url) url="${2:?--url needs a value}"; shift ;;
       --no-verify) check=0 ;;
       --) shift; pw+=("$@"); break ;;
-      *) die "unknown option '$1': ./om e2e [--grep <pattern>] [--ref [<owner>:]<branch>] [--url <pmm url>] [--no-verify] [-- <playwright args>]" ;;
+      *) die "unknown option '$1': ./om e2e [--grep <pattern>] [--all] [--ref [<owner>:]<branch>] [--url <pmm url>] [--no-verify] [-- <playwright args>]" ;;
     esac
     shift
   done
@@ -5181,6 +5185,12 @@ e2e_cmd_run() {
     die "$dir/.env is not one ./om wrote; move it away first"
   fi
   install -m 600 "$E2E_DOTENV" "$dir/.env"
+  # Other suites change PMM's settings, and a loose --grep reaches them.
+  if [[ "$all" == 0 ]]; then
+    [[ -d "$dir/$E2E_SCOPE" ]] \
+      || die "pmm-qa at ${QA_SHA:0:10} has no $E2E_SCOPE: --ref <owner>:<branch> names one that has, --all runs every suite"
+    pw=("$E2E_SCOPE/" "${pw[@]}")
+  fi
 
   started="$(date -u +%Y%m%dT%H%M%SZ)"
   out="$E2E_DIR/reports/$started"
