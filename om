@@ -114,7 +114,8 @@
 #                           PMM_UI_URL, ADMIN_PASSWORD and OM_E2E_ENV
 #   ./om e2e reset          between suites: reset data (PMM's /srv, SEP's data, every
 #                           node's data), bootstrap, the same clusters and nodes back,
-#                           Operations on, an inventory sync and a sweep, verify pin (when
+#                           Operations on, SEP's Grafana token minted again when PMM
+#                           rejects it, an inventory sync and a sweep, verify pin (when
 #                           one is recorded) and server, and env.json refreshed
 #   ./om pbm storage <cluster> [s3|filesystem]
 #                           where the cluster's PBM keeps backups: the S3 store
@@ -5056,6 +5057,31 @@ e2e_settle() {
   inv_cmd_settle || warn "the estate may miss nodes until the next scheduled sweep"
 }
 
+# The service account behind SEP's token went with /srv, and the mint during bootstrap
+# can fail; without a token PMM accepts, every sync and sweep answers 401.
+e2e_token() {
+  local t i minted=0
+  grafana_wait || { err "cannot check SEP's Grafana token: $GRAFANA_ERROR"; return 1; }
+  for (( i = 0; i < 3; i++ )); do
+    t="$(om_pmm_key 2>/dev/null || true)"
+    if [[ -n "$t" && "$t" != "@grafana-token" ]] && ! grafana_token_rejected "$t"; then break; fi
+    (( i == 0 )) || sleep 15
+    info "SEP's Grafana token: minting one"
+    env_sep create
+    minted=1
+  done
+  t="$(om_pmm_key 2>/dev/null || true)"
+  if [[ -z "$t" || "$t" == "@grafana-token" ]] || grafana_token_rejected "$t"; then
+    err "SEP has no Grafana token PMM accepts: ${GRAFANA_ERROR:-PMM rejects the one in SEP/.env}"
+    return 1
+  fi
+  if (( minted )); then
+    info "restart sep-backend with the new token"
+    cmd_restart sep-backend
+  fi
+  ok "PMM accepts SEP's Grafana token"
+}
+
 # Between suites: everything a test may have changed goes - PMM's /srv, SEP's data,
 # every node's data - and the same stack comes back. The Grafana token SEP held
 # named a service account in the old /srv; env_sep sees PMM reject it and mints one.
@@ -5072,6 +5098,7 @@ e2e_cmd_reset() {
   cmd_bootstrap
   if [[ ${#again[@]} -gt 0 ]]; then cmd_start "${again[@]}"; fi
   if om_enable_operations; then ok "Operations on"; else warn "could not turn Operations on"; fi
+  release_mode || e2e_token || warn "the inventory sync will fail with 401 until SEP has a token: ./om env -y, then ./om restart sep-backend"
   e2e_settle
   if [[ -n "$(lease_pin)" ]]; then info "verify pin"; verify_pin; fi
   info "verify server"

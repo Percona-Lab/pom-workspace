@@ -704,8 +704,10 @@ node from PMM with everything registered on it, deletes its container, data volu
 saved identity, starts it again from the image already on the host, and waits for a
 sweep to add the new node to the Operations estate. It reports, and leaves alone, what
 Operations still records about the old node. `e2e reset` is `./om reset data` and
-`./om bootstrap`, then the clusters and nodes that were running, Operations on, a sweep,
-and `./om verify pin` (when a pin is recorded) and `server`. Both refresh `env.json`.
+`./om bootstrap`, then the clusters and nodes that were running, Operations on, a Grafana
+token for SEP that the new PMM accepts (minted again, and sep-backend restarted, when the one
+in `SEP/.env` is missing or rejected), a sweep, and `./om verify pin` (when a pin is recorded)
+and `server`. Both refresh `env.json`.
 
 ## 9. Ports
 
