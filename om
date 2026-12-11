@@ -980,25 +980,33 @@ grafana_mint_token() { # sets GRAFANA_TOKEN / GRAFANA_ERROR
 
   local api="https://localhost:$PMM_HTTPS_PORT/graph/api/serviceaccounts"
   local -a curl_opts=(-sk -m 15 -u "$PMM_USER:$PMM_PASSWORD" -H 'Content-Type: application/json')
-  local id token
+  local id token i
 
-  id="$(curl "${curl_opts[@]}" -X POST "$api" \
-        -d '{"name":"sep-local","role":"Admin","isDisabled":false}' 2>/dev/null \
-        | jq -r '.id // empty')"
-  if [[ -z "$id" ]]; then
-    id="$(curl "${curl_opts[@]}" "$api/search?query=sep-local" 2>/dev/null \
-          | jq -r '[.serviceAccounts[]? | select(.name=="sep-local") | .id][0] // empty')"
-  fi
-  [[ -n "$id" ]] || { GRAFANA_ERROR="could not create or find the sep-local service account"; return 1; }
+  # Just after its API first answers, Grafana can reply to these calls with a body that is
+  # not JSON (seen on a fresh /srv during e2e reset), so the whole mint is retried.
+  for (( i = 0; i < 6; i++ )); do
+    (( i == 0 )) || sleep 5
+    id="$(curl "${curl_opts[@]}" -X POST "$api" \
+          -d '{"name":"sep-local","role":"Admin","isDisabled":false}' 2>/dev/null \
+          | jq -r '.id // empty' 2>/dev/null)" || true
+    if [[ -z "$id" ]]; then
+      id="$(curl "${curl_opts[@]}" "$api/search?query=sep-local" 2>/dev/null \
+            | jq -r '[.serviceAccounts[]? | select(.name=="sep-local") | .id][0] // empty' 2>/dev/null)" || true
+    fi
+    [[ -n "$id" ]] || { GRAFANA_ERROR="could not create or find the sep-local service account"; continue; }
 
-  # Unique name per mint. Grafana rejects a duplicate token name within an account,
-  # so a fixed one would work exactly once and then fail on every workspace that
-  # ever re-runs this - which is the normal case, since the value of an existing
-  # token cannot be read back and a lost one can only be replaced.
-  token="$(curl "${curl_opts[@]}" -X POST "$api/$id/tokens" \
-           -d "{\"name\":\"om-$(date +%Y%m%d-%H%M%S)\"}" 2>/dev/null | jq -r '.key // empty')"
-  [[ -n "$token" ]] || { GRAFANA_ERROR="the service account exists but Grafana issued no token"; return 1; }
-  GRAFANA_TOKEN="$token"
+    # Unique name per mint. Grafana rejects a duplicate token name within an account,
+    # so a fixed one would work exactly once and then fail on every workspace that
+    # ever re-runs this - which is the normal case, since the value of an existing
+    # token cannot be read back and a lost one can only be replaced.
+    token="$(curl "${curl_opts[@]}" -X POST "$api/$id/tokens" \
+             -d "{\"name\":\"om-$(date +%Y%m%d-%H%M%S)\"}" 2>/dev/null | jq -r '.key // empty' 2>/dev/null)" || true
+    [[ -n "$token" ]] || { GRAFANA_ERROR="the service account exists but Grafana issued no token"; continue; }
+    GRAFANA_ERROR=""
+    GRAFANA_TOKEN="$token"
+    return 0
+  done
+  return 1
 }
 
 # True when the running PMM rejects a token; false when it accepts it or cannot say.
