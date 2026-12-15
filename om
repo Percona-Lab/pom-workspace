@@ -5328,7 +5328,7 @@ om_route() { # method path
 
 state_capabilities() {
   local z=00000000-0000-0000-0000-000000000000 on
-  on="$(pmm_api_try /v1/server/settings | jq -r '.settings.om_enabled // "null"' 2>/dev/null || true)"
+  on="$(pmm_api_try /v1/server/settings | jq -r '.settings.om_enabled | if . == null then "null" else tostring end' 2>/dev/null || true)"
   printf '{"operations_enabled": %s, "automations": %s, "uninstall": %s, "abort_install": %s, "import": %s, "projects": %s}\n' \
     "${on:-null}" "$(om_route GET operations)" "$(om_route GET "operations/$z/uninstallReport")" \
     "$(om_route POST "inventory/bootstrap-runs/$z:cancel")" "$(om_route GET "operations/$z/importReport")" \
