@@ -69,6 +69,16 @@ FORCE_MARKER=/run/om-reregister
 
 log() { printf '[pmm-agent] %s\n' "$*" >&2; }
 
+# pmm-qa's Operations tests find their nodes by these node labels in PMM's
+# inventory: a fault node names its fault, an empty client host offers itself as
+# an install target. `pmm-agent setup` reads the variable, so only a registration
+# sets them; ./om e2e reset registers every node afresh.
+if [ -n "${OM_NODE_FAULT:-}" ]; then
+    export PMM_AGENT_SETUP_CUSTOM_LABELS="operations_e2e_fault=${OM_NODE_FAULT}"
+elif [ "${ROLE:-}" = client ]; then
+    export PMM_AGENT_SETUP_CUSTOM_LABELS="operations_e2e_target=install"
+fi
+
 api() { curl -ksS -u "${PMM_USER}:${PMM_PASSWORD}" "https://${PMM_SERVER}$1" 2>/dev/null; }
 
 # The agent id this host claims to be, or empty. Written by `pmm-agent setup` as

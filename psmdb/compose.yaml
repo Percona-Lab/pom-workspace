@@ -163,6 +163,7 @@ x-client-node-rocky: &client-node-rocky
 # the Operations pages can report has a node that produces it on demand. Built by
 # ../om from fault/Dockerfile on top of the image the node would otherwise run;
 # OM_NODE_FAULT picks the fault and fault/apply-fault.sh applies it at every start.
+# scripts/run-pmm-agent.sh registers the node with the label operations_e2e_fault=<fault>.
 #
 #   node                  fault                                  expect
 #   faults-no-pypi        pip cannot reach an index              scan: environment_setup_failed (prepare-env, exit 1)
