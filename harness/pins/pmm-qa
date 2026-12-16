@@ -2,4 +2,4 @@
 # at the sha, ./om pin use moves a clean pmm-qa/ there, ./om verify pin compares. The
 # sha must be on that branch of github.com/<owner>/pmm-qa. Main names percona:main and
 # moves when someone bumps it; a pin for a feature may name a fork branch with its tests.
-percona:main@ccbe69def59c2fde1933b37dce3899cb7ccadf35
+plebioda:PMM-7-operations-e2e-fb@21c30386be9e9e9dfc954881c24860051f797a68
