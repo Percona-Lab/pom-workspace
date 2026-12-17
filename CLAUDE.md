@@ -82,6 +82,7 @@ One stack per host, shared by every session and worktree on it:
   from its body as `Spec: <link>`. A PR that changes none says `Spec: no change - <why>`.
 - The README of the epic's folder maps each spec item to its tickets and PRs; update it
   when a PR opens, merges or changes base.
+- The skill `spec-sync` does this work; `tools/spec-map-check.py` checks a map against GitHub.
 
 ## Where a workspace change lands
 
