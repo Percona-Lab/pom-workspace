@@ -9,6 +9,8 @@ Operations for MongoDB across both:
   FastAPI, Celery, Alembic; its React frontend lives in `frontend/`.
 - `psmdb/`: the sandbox. PSMDB clusters, empty pmm-client hosts and fault nodes, as Docker
   Compose profiles.
+- `pmm-specs/`: a plain clone of Percona-Lab/pmm-specs, made and fast-forwarded by
+  `./om bootstrap`. Public specs, plans and ADRs, one folder per epic under `pmm-specs/tickets/`.
 - `./om` drives all of it. The comment block at the top of `om` is the command reference;
   `README.md` is the walkthrough.
 
@@ -19,6 +21,7 @@ After a clone: `git submodule update --init`, then `./om bootstrap`.
 | For | Read |
 |---|---|
 | Changing pmm | `pmm/AGENTS.md` and the `AGENTS.md` of each component you touch. Every rule binds |
+| Designing or changing an Operations epic | `pmm-specs/AGENTS.md`, then the epic's folder in `pmm-specs/tickets/`: spec, plans, ADRs and the map of spec items to tickets and PRs |
 | Changing PMM Extensions | `SEP/.github/copilot-instructions.md` and `SEP/.github/instructions/*.instructions.md` (they bind), then `docs/sep-agents.md` |
 | MongoDB backup steps (`om_backup`, `shared/om`) | `.claude/rules/om-backup.md`, which loads by itself when a session here reads those files |
 | How the system fits together | `docs/topology.md` (Part 10: containers, networks, addresses), `docs/glossary.md` |
@@ -60,6 +63,7 @@ One stack per host, shared by every session and worktree on it:
 |---|---|---|
 | pmm | `PMM-XXXX Short summary`, no colon | signed off (`git commit -s`) |
 | pmm-extensions | commits: a type first (`feat:`, `fix:`, ...); the PR title: `PMM-XXXXX: description`, with the colon, or a conventional prefix such as `fix(deps):` for ticketless internal work | a `changelog.d/` fragment for a user-visible change (`make changelog-add`) |
+| pmm-specs | `PMM-XXXX Short summary`, no colon; branch `PMM-XXXX-short-name`; PRs to `main` from a branch in Percona-Lab/pmm-specs | signed off; the repo is public, so its `AGENTS.md` rules hold for every line |
 | this workspace | `harness: what changed` | the justification below |
 
 - **Never add a `Co-Authored-By` trailer naming Claude** (or any `noreply@anthropic.com`
@@ -67,8 +71,17 @@ One stack per host, shared by every session and worktree on it:
   add one. Real human co-authors stay.
 - No `#NNNN` in this workspace's commit messages: GitHub turns each into a reference on
   that PR. Name the ticket, or the PR by its ticket and head commit.
-- A commit in `pmm/` or `SEP/` never cites a workspace path (`plans/...`, `./om`): its
-  readers cannot open it. Say the thing instead.
+- A commit in `pmm/`, `SEP/` or `pmm-specs/` never cites a workspace path (`plans/...`,
+  `./om`): its readers cannot open it. Say the thing instead.
+
+## Operations work is spec-first
+
+- An Operations epic's spec and plans are accepted in pmm-specs, merged or in an approved
+  pmm-specs PR, before its first implementation PR leaves draft.
+- A PR that changes behavior keeps the spec current through its own pmm-specs PR, linked
+  from its body as `Spec: <link>`. A PR that changes none says `Spec: no change - <why>`.
+- The README of the epic's folder maps each spec item to its tickets and PRs; update it
+  when a PR opens, merges or changes base.
 
 ## Where a workspace change lands
 
@@ -77,6 +90,7 @@ One stack per host, shared by every session and worktree on it:
 | Harness: `om`, `harness/`, `psmdb/`, `tools/`, `docs/`, `CLAUDE.md`, `.gitignore` | `main`, from a topic branch, one `harness:` commit per change |
 | Pin: `.gitmodules`, the `pmm` and `SEP` gitlinks, `harness/release/versions.env`, `harness/pins/pmm-qa` | `pin/<name>` = `main` plus exactly one pin commit, force-updated when regenerated; `PMM-15299-work-week-NN` branches are never rewritten |
 | Product code | pmm or pmm-extensions, through their own PRs |
+| Spec, plan, ADR | Percona-Lab/pmm-specs, through its own PR, from a worktree `~/openmanager-agents/pmm-specs-<name>` |
 | e2e tests | percona/pmm-qa, which reads `./om e2e env`'s JSON and never calls `./om` |
 | Local tweaks, test tokens, editor settings | never committed: `.git/info/exclude` or `git update-index --skip-worktree` |
 

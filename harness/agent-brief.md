@@ -23,6 +23,10 @@ compose stacks, and `./om` driving all of it. **Read `CLAUDE.md` before you touc
 anything** - it is the workspace's own guide, and its rules about commits and
 about where infrastructure changes belong are binding on you.
 
+When `pmm-specs/` is there, the folder of your work's epic in `pmm-specs/tickets/` holds its
+spec and plans: follow them, and put anything you did differently in your report. Do not
+edit pmm-specs; a spec changes through its own reviewed PR.
+
 The container has its own Docker daemon. Nothing you start is visible to the
 machine that launched you, and nothing outside this workspace is reachable. Act
 accordingly: you may install, build, start, stop and delete freely.
