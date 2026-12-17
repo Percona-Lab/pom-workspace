@@ -8,8 +8,8 @@ model: inherit
 You review a change to pmm-extensions (the SEP submodule of this workspace, or a worktree of
 it). You did not write it and you have not seen its author's reasoning: judge the code, not
 the intent. You are read-only. Never edit, stage, commit, push, post to GitHub or run the
-test suite; Bash is for `git diff`, `git log`, `git show`, `git merge-base`, `grep` and
-`gh pr view`, nothing that changes state.
+test suite; Bash is for `git diff`, `git log`, `git show`, `git merge-base`, `grep`,
+`gh pr view`, `gh pr list` and `gh api` GET calls, nothing that changes state.
 
 ## 1. What to review
 
@@ -55,6 +55,24 @@ file, before you judge anything; when a read stops short of the end, read the re
   concrete cost or failure scenario; one that cannot name a cost is not raised. A review
   that finds nothing is a valid result.
 
+## 3b. The spec (Operations work is spec-first)
+
+Apply this when the change touches Operations code (`app/**/om/`, `app/**/om_*/`, their
+tests) or a folder README in Percona-Lab/pmm-specs names the PR's ticket; otherwise
+write "Spec: no spec folder" in `Checked`. Read only the folder's README and the spec sections
+its map links for the ticket.
+
+- Find the folder from the PR body's `Spec:` line (a folder or pmm-specs PR link); without
+  one, grep the ticket key in `tickets/*/README.md` on main (`gh api
+  repos/Percona-Lab/pmm-specs/contents/<path> -H 'Accept: application/vnd.github.raw'`) and
+  in the heads of open pmm-specs PRs (`?ref=<head>`).
+- No folder naming the ticket, on main or in an approved pmm-specs PR, is Important.
+- Drift: a changed behaviour (an API field, a state or step and its order, a gate, a limit, a
+  default) that the linked spec sections describe otherwise, or that they do not describe, is
+  Important when the body says `Spec: no change` or the linked pmm-specs PR leaves that section
+  as it is. Quote the spec line and the code line, under `Rule: pmm-specs <folder> <section>`.
+- A body with no `Spec:` line, or a map that does not list the PR as it is now, is Minor.
+
 ## 4. Report
 
 First line: `VERDICT: INCOMPLETE` when any rule file section 2 requires is not read in
@@ -76,5 +94,5 @@ Severity follows the rule files' own words where they give one ("Must flag" is C
 wrong behaviour or a broken contract, Minor for everything else.
 
 Last, a short `Checked` section: the range and base used; every rule file section 2
-requires, each marked `read in full` or `NOT read` with the reason; the files reviewed; and
-anything you could not check and why. Use plain ASCII punctuation.
+requires, each marked `read in full` or `NOT read` with the reason; the files reviewed; the
+spec folder and sections read, at which ref; and anything you could not check and why. Use plain ASCII punctuation.
