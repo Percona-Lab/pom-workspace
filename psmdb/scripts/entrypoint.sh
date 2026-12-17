@@ -106,7 +106,13 @@ write_mongos_conf() {
 # first, which does not happen in practice. /run is a tmpfs (compose sets
 # tmpfs: [/run, /run/lock] for systemd's own needs), so this never touches a
 # volume or outlives the container.
-env > /run/container.env
+#
+# HOME and the other login-identity vars are dropped: they are root's here (this
+# runs as root), and pinning them via EnvironmentFile overrides the per-user HOME
+# systemd derives for a unit that sets User=. A non-root pmm-agent would otherwise
+# keep HOME=/root, and its bundled Nomad client's artifact getter dies traversing
+# the unreadable /root to stat /root/.netrc, before any install step runs.
+env | grep -vE '^(HOME|USER|LOGNAME|PWD|OLDPWD|SHELL)=' > /run/container.env
 
 # ROLE=client is a host with a PMM client and nothing else, from the WITH_PSMDB=0
 # build of this image. There is no server to configure, no keyfile to install
