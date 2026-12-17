@@ -658,7 +658,7 @@ over `./om chaos ssh`:
 ./om e2e --all -- tests/navigation.test.ts   # another suite: --all, then Playwright's args
 ```
 
-It runs pmm-qa's `tests/operations` and nothing else unless `--all` is given. Other suites
+It runs `pmm-qa/tests/operations` and nothing else unless `--all` is given. Other suites
 change PMM's settings to test them: one empties PMM's public address, after which every
 sweep answers no host until it is set back. A `--grep` matches test titles anywhere, so
 without the scope `--grep fault` also ran every test whose title says "default".
