@@ -9,7 +9,9 @@
 #   ./om bootstrap          a fresh clone to a running stack: submodules, both
 #                           .env files, PMM, SEP's venv and migrations, then
 #                           everything else. Idempotent, so it is also the way
-#                           back when a workspace has drifted.
+#                           back when a workspace has drifted. Also clones
+#                           Percona-Lab/pmm-specs into pmm-specs/, or fast-forwards
+#                           its main.
 #   ./om bootstrap --release
 #                           the same, but PMM and PMM Extensions from the published
 #                           images pinned in harness/release/versions.env, and
@@ -259,6 +261,7 @@ unset VIRTUAL_ENV
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SEP_DIR="$ROOT/SEP"
 PMM_DIR="$ROOT/pmm"
+SPECS_DIR="${OM_SPECS_DIR:-$ROOT/pmm-specs}"
 HARNESS_DIR="$ROOT/harness"
 
 # Run state describes this host's one stack, not a checkout: the native processes'
@@ -1334,6 +1337,7 @@ cmd_bootstrap() {
   echo
 
   ensure_submodules
+  ensure_specs
   echo
 
   info "1/4  dotenv files"
@@ -1393,6 +1397,35 @@ stack_has_state() { # dev|release
 # A fresh clone has empty submodule directories and every later step then fails in
 # its own unrelated-looking way. Tested by file rather than by directory, because
 # a `git submodule update` that failed partway leaves the directories behind.
+# Specs, plans and ADRs, one folder per epic. A plain clone rather than a submodule: specs
+# move on their own, apart from the pmm and SEP pins. Over HTTPS, since the repo is public.
+ensure_specs() {
+  local url=https://github.com/Percona-Lab/pmm-specs.git branch
+  if [[ ! -d "$SPECS_DIR/.git" ]]; then
+    if git clone -q "$url" "$SPECS_DIR" 2>/dev/null; then
+      ok "pmm-specs/ cloned: specs, plans and ADRs (pmm-specs/AGENTS.md)"
+    else
+      warn "could not clone $url into pmm-specs/ (the stack does not need it)"
+    fi
+    return 0
+  fi
+  branch="$(git -C "$SPECS_DIR" symbolic-ref -q --short HEAD || true)"
+  if [[ "$branch" != main ]]; then
+    dim "pmm-specs/: on ${branch:-a detached HEAD}, left alone"
+    return 0
+  fi
+  if [[ -n "$(git -C "$SPECS_DIR" status --porcelain --untracked-files=no)" ]]; then
+    dim "pmm-specs/: main has uncommitted changes, left alone"
+    return 0
+  fi
+  if git -C "$SPECS_DIR" fetch -q "$url" +refs/heads/main:refs/remotes/origin/main 2>/dev/null \
+     && git -C "$SPECS_DIR" merge -q --ff-only origin/main 2>/dev/null; then
+    ok "pmm-specs/: main at $(git -C "$SPECS_DIR" log -1 --format=%h)"
+  else
+    warn "pmm-specs/: main did not fast-forward: git -C pmm-specs pull --ff-only"
+  fi
+}
+
 ensure_submodules() {
   [[ -f "$PMM_DIR/.env.dev.example" && -f "$SEP_DIR/settings.yaml" ]] && return 0
   info "submodules: pmm/ and SEP/ are not checked out"

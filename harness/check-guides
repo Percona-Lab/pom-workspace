@@ -15,10 +15,11 @@ A token counts as a path when its last segment has an extension, it ends in a sl
 its first segment exists at the top of the workspace or a submodule. Paths .gitignore
 covers (runtime files) are skipped, and harness/check-guides.ignore lists references kept
 on purpose, as "<file> <token>". A reference into a submodule that is not checked out is
-counted as unchecked, not as a failure; --sep and --pmm point at other checkouts. Exit 1
-when anything is missing.
+counted as unchecked, not as a failure, and so is a pmm-specs/ path while ./om bootstrap has
+not cloned it; --sep, --pmm and --specs point at other checkouts. Exit 1 when anything is
+missing.
 
-usage: harness/check-guides [--sep DIR] [--pmm DIR] [-v] [FILE...]
+usage: harness/check-guides [--sep DIR] [--pmm DIR] [--specs DIR] [-v] [FILE...]
 """
 
 import argparse
@@ -118,9 +119,12 @@ def checked_out(path):
 
 
 class Checker:
-    def __init__(self, sep, pmm, verbose):
+    def __init__(self, sep, pmm, specs, verbose):
         self.subs = {"SEP": sep, "pmm": pmm}
         self.ready = {name: checked_out(path) for name, path in self.subs.items()}
+        # A clone, not a submodule: only paths that start with pmm-specs/ can be in it.
+        self.specs = specs
+        self.ready["pmm-specs"] = checked_out(specs)
         self.om = om_commands()
         self.make = {
             "SEP": make_targets([os.path.join(sep, "Makefile")]),
@@ -130,7 +134,7 @@ class Checker:
         }
         self.verbose = verbose
         self.ignore = ignored_refs()
-        self.tops = set(os.listdir(ROOT))
+        self.tops = set(os.listdir(ROOT)) | {"pmm-specs"}
         for name, path in self.subs.items():
             if self.ready[name]:
                 self.tops.update(os.listdir(path))
@@ -144,6 +148,10 @@ class Checker:
     def path_exists(self, token, base_dir):
         """True, False, or None when only an absent submodule could hold it."""
         token = token.split("#", 1)[0].rstrip("/") or "."
+        if token == "pmm-specs" or token.startswith("pmm-specs/"):
+            if not self.ready["pmm-specs"]:
+                return None
+            return os.path.exists(os.path.join(self.specs, token[len("pmm-specs") + 1 :]))
         candidates = [os.path.join(ROOT, token), os.path.join(base_dir, token)]
         need_sub = False
         for name, path in self.subs.items():
@@ -182,12 +190,13 @@ class Checker:
         local = os.path.relpath(os.path.join(base_dir, token), ROOT) + (
             "/" if token.endswith("/") else ""
         )
-        if found is False and git_ignored([p for p in {token, local} if not p.startswith("..")]):
+        specs = token.startswith("pmm-specs/")
+        if found is False and not specs and git_ignored([p for p in {token, local} if not p.startswith("..")]):
             return
         if found is None:
             self.unchecked += 1
         elif not found:
-            self.report(where, token, "no such path here or in a submodule")
+            self.report(where, token, "no such path in pmm-specs" if specs else "no such path here or in a submodule")
 
     def check_file(self, rel):
         path = os.path.join(ROOT, rel)
@@ -250,6 +259,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--sep", default=os.path.join(ROOT, "SEP"))
     parser.add_argument("--pmm", default=os.path.join(ROOT, "pmm"))
+    parser.add_argument("--specs", default=os.path.join(ROOT, "pmm-specs"))
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("files", nargs="*")
     args = parser.parse_args()
@@ -257,7 +267,9 @@ def main():
     files = args.files or sorted(
         {os.path.relpath(p, ROOT) for g in GUIDES for p in glob.glob(os.path.join(ROOT, g))}
     )
-    checker = Checker(os.path.abspath(args.sep), os.path.abspath(args.pmm), args.verbose)
+    checker = Checker(
+        os.path.abspath(args.sep), os.path.abspath(args.pmm), os.path.abspath(args.specs), args.verbose
+    )
     for rel in files:
         checker.check_file(rel)
     for problem in checker.problems:

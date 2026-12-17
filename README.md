@@ -23,8 +23,8 @@ From a fresh clone to PMM, SEP and four MongoDB topologies running against each 
 ```bash
 git clone <this-repo> openmanager && cd openmanager
 ./om doctor                  # check prerequisites first - see §2 if it complains
-./om bootstrap               # submodules, both .env files, PMM, SEP's venv and
-                             # migrations, then everything else. Idempotent.
+./om bootstrap               # submodules, pmm-specs, both .env files, PMM, SEP's
+                             # venv and migrations, then everything else. Idempotent.
 ./om start clusters          # the four PSMDB topologies
 ./om status                  # what came up, and on which ports
 ```
@@ -125,6 +125,13 @@ cd openmanager
 `./om bootstrap` initialises the submodules itself, so `git submodule update --init` is
 only needed if you want them checked out before reading anything else. Section 4 is what
 bootstrap does.
+
+Bootstrap also clones [Percona-Lab/pmm-specs](https://github.com/Percona-Lab/pmm-specs)
+into `pmm-specs/`: the specs, plans and ADRs, one folder per epic. It is a plain clone, not a
+submodule, because specs move apart from the pins; each bootstrap fast-forwards its `main`
+when it is on `main` with no changes, and leaves any other state alone. Spec work happens in
+worktrees, one per branch:
+`git -C pmm-specs worktree add -b PMM-XXXX-short-name ~/openmanager-agents/pmm-specs-<name> origin/main`.
 
 On `main` both submodules are pinned to a commit on their product `main`:
 

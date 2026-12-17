@@ -31,3 +31,5 @@ harness/sep.env
 
 # pmm-qa's checkout, made by ./om e2e on every clone, CHAOS hosts included.
 pmm-qa/
+# Percona-Lab/pmm-specs' checkout, made by ./om bootstrap; it follows main, not a pin.
+pmm-specs/
