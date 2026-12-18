@@ -716,6 +716,27 @@ token for SEP that the new PMM accepts (minted again, and sep-backend restarted,
 in `SEP/.env` is missing or rejected), a sweep, and `./om verify pin` (when a pin is recorded)
 and `server`. Both refresh `env.json`.
 
+### 8.3 Demo videos
+
+`./om demo` records a narrated video of a feature: an optional slide deck, then the real
+UI driven by Playwright with a visible cursor and spoken narration, long operations
+fast-forwarded, stitched into one MP4. The engine is `tools/demo-recorder/`; a demo is a
+directory with a `demo.mjs` spec, an optional deck and a `reset.sh` that puts the stack
+in the demo's starting state. Demos live under `demos/`, which is gitignored: this
+repository is public, and demo content is never committed. The `demo-recorder` skill is
+the guide to writing one.
+
+```bash
+./om demo setup                          # once: npm packages, Chromium, the TTS venv
+./om demo my-feature                     # demos/my-feature/ on the local stack, into its out/
+./om demo my-feature --host <vm>         # the same against a CHAOS VM's PMM
+./om demo my-feature --scene install     # record one scene again
+./om demo my-feature --assemble          # mux and stitch what is recorded, record nothing
+```
+
+Narration is spoken by edge-tts, which sends each line to Microsoft's online service;
+`--tts piper` with `OM_DEMO_PIPER_MODEL` (a Piper `.onnx` voice) speaks offline.
+
 ## 9. Ports
 
 ```bash

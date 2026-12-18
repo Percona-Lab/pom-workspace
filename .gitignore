@@ -33,3 +33,8 @@ harness/sep.env
 pmm-qa/
 # Percona-Lab/pmm-specs' checkout, made by ./om bootstrap; it follows main, not a pin.
 pmm-specs/
+# Demos for ./om demo: their scenes, narration and decks are never committed (this
+# repository is public), and neither is the recorder's installed tooling.
+demos/
+tools/demo-recorder/node_modules/
+tools/demo-recorder/.venv/

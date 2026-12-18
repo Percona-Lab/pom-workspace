@@ -144,6 +144,16 @@
 #                           ssh <host> [cmd], deploy <host> <pin> [--clusters "..."]:
 #                           puts a pom-workspace branch on the VM, preparing a new one
 #                           and bootstrapping it, or switching a running one with no reset.
+#   ./om demo <name|dir> [--host <chaos host>] [--scene <name>] [--assemble]
+#                [--tts edge|piper] [--no-reset]
+#                           record a narrated video of a feature: the demo's reset.sh,
+#                           then its deck and scenes, driven in the real UI of the local
+#                           stack or of a CHAOS VM, into <dir>/out/. A name means
+#                           demos/<name>/, which is gitignored: demo content is never
+#                           committed. --scene records one scene again, --assemble
+#                           re-muxes the takes already recorded. Writing a demo: the
+#                           demo-recorder skill. `./om demo setup [--tts edge|piper]`
+#                           installs the recorder's npm packages, Chromium and TTS.
 #   ./om doctor             check prerequisites only
 #
 # Run state is per host, not per checkout: the native processes' pids and logs, the
@@ -4401,6 +4411,13 @@ lease_check_command() { # cmd args...
     arbiter) if [[ $# -ge 1 ]]; then lease_guard take "$what"; fi ;;
     verify) if [[ "${1:-}" == pbm ]]; then lease_guard take "$what"; fi ;;
     e2e) if [[ "${1:-}" != env ]]; then lease_guard take "$what"; fi ;;
+    # A demo drives the local stack's UI, installs and all; on a CHAOS VM or when only
+    # re-muxing, it leaves the local stack alone.
+    demo)
+      case "${1:-}" in
+        ""|setup|-h|--help) ;;
+        *) if [[ " $* " != *" --host "* && " $* " != *" --assemble "* ]]; then lease_guard take "$what"; fi ;;
+      esac ;;
     pbm)
       case "${1:-}" in
         storage|use) if [[ $# -ge 3 ]]; then lease_guard take "$what"; fi ;;
@@ -6113,6 +6130,85 @@ cmd_chaos() {
 # block to the blank line that ends it, so it stays right as the block grows.
 usage() { sed -n '3,/^$/p' "${BASH_SOURCE[0]}" | sed "s/^# \{0,1\}//"; }
 
+# --- demo: narrated feature videos (tools/demo-recorder) --------------------
+
+DEMO_TOOL="$ROOT/tools/demo-recorder"
+
+demo_setup() { # edge|piper
+  local tts="$1" pkg=edge-tts
+  command -v node >/dev/null && command -v npm >/dev/null \
+    || die "the demo recorder needs node and npm (node 20 or later)"
+  [[ -f "$DEMO_TOOL/package-lock.json" ]] || die "tools/demo-recorder is not in this checkout"
+  if [[ ! -d "$DEMO_TOOL/node_modules" || "$DEMO_TOOL/package-lock.json" -nt "$DEMO_TOOL/node_modules" ]]; then
+    info "demo: npm packages"
+    ( cd "$DEMO_TOOL" && npm ci --no-audit --no-fund --silent ) || die "npm ci failed in tools/demo-recorder"
+    touch "$DEMO_TOOL/node_modules"
+  fi
+  ( cd "$DEMO_TOOL" && npx --no-install playwright install chromium >/dev/null ) \
+    || die "could not install Playwright's Chromium"
+  [[ -x "$DEMO_TOOL/.venv/bin/python" ]] || python3 -m venv "$DEMO_TOOL/.venv" \
+    || die "python3 -m venv failed (is python3-venv installed?)"
+  [[ "$tts" == piper ]] && pkg=piper-tts
+  "$DEMO_TOOL/.venv/bin/pip" show -q "$pkg" >/dev/null 2>&1 \
+    || "$DEMO_TOOL/.venv/bin/pip" install -q "$pkg" || die "pip install $pkg failed"
+  ok "demo recorder ready (tts: $tts)"
+}
+
+cmd_demo() {
+  local usage="usage: ./om demo setup [--tts edge|piper] | ./om demo <name|dir> [--host <chaos host>] [--scene <name>] [--assemble] [--tts edge|piper] [--no-reset]"
+  local tts="${OM_DEMO_TTS:-edge}" host="" scene="" assemble=0 reset=1 dir url
+  case "${1:-}" in
+    ""|-h|--help) die "$usage" ;;
+    setup)
+      [[ "${2:-}" != --tts ]] || tts="${3:-}"
+      [[ "$tts" == edge || "$tts" == piper ]] || die "$usage"
+      demo_setup "$tts"
+      return ;;
+  esac
+  dir="$1"; shift
+  while (( $# )); do
+    case "$1" in
+      --host) host="${2:?--host needs a CHAOS VM}"; shift 2 ;;
+      --scene) scene="${2:?--scene needs a scene name}"; shift 2 ;;
+      --assemble) assemble=1; shift ;;
+      --tts) tts="${2:-}"; shift 2 ;;
+      --no-reset) reset=0; shift ;;
+      *) die "$usage" ;;
+    esac
+  done
+  [[ "$tts" == edge || "$tts" == piper ]] || die "--tts is edge (online, the default) or piper (offline)"
+  [[ -d "$dir" ]] || dir="$ROOT/demos/$dir"
+  [[ -d "$dir" ]] || die "no demo '$dir': neither a directory nor demos/<name>/ (the demo-recorder skill says how to write one)"
+  dir="$(cd "$dir" && pwd)"
+  demo_setup "$tts"
+  # edge-tts sends each narration line to Microsoft's online speech service; Piper runs here.
+  [[ "$tts" != piper || -f "${OM_DEMO_PIPER_MODEL:-}" ]] \
+    || die "--tts piper needs OM_DEMO_PIPER_MODEL: the path of a Piper voice model (.onnx)"
+  if [[ -n "$host" ]]; then
+    chaos_env
+    chaos_resolve "$host"
+    [[ "$CHAOS_IP" != - ]] || die "$CHAOS_HOSTNAME has no IP address yet"
+    url="https://$CHAOS_IP:$PMM_HTTPS_PORT"
+  else
+    url="https://localhost:$PMM_HTTPS_PORT"
+  fi
+  export OM_DEMO_URL="$url" OM_DEMO_USER="$PMM_USER" OM_DEMO_PASSWORD="$PMM_PASSWORD" OM_DEMO_TTS="$tts" \
+    OM_DEMO_HOST="$host" OM_DEMO_OUT="${OM_DEMO_OUT:-$dir/out}" OM_DEMO_WORK="${OM_DEMO_WORK:-$dir/work}" \
+    OM="$ROOT/om"
+  mkdir -p "$OM_DEMO_OUT" "$OM_DEMO_WORK"
+  if (( reset && ! assemble )) && [[ -f "$dir/reset.sh" ]]; then
+    info "demo: $dir/reset.sh"
+    bash "$dir/reset.sh" || die "the demo's reset.sh failed, so the stack is not in the demo's starting state"
+  fi
+  local -a args=("$dir")
+  [[ -z "$scene" ]] || args+=(--scene "$scene")
+  (( ! assemble )) || args+=(--assemble)
+  info "demo: $(basename "$dir") against $url (tts: $tts)"
+  ( cd "$DEMO_TOOL" && node record.mjs "${args[@]}" ) \
+    || die "the recording failed; the raw takes stay in $OM_DEMO_WORK (--assemble re-muxes them)"
+  ok "demo: $(ls -t "$OM_DEMO_OUT"/*.mp4 2>/dev/null | head -1)"
+}
+
 main() {
   local cmd="${1:-}"; shift || true
   migrate_legacy_state
@@ -6148,6 +6244,7 @@ main() {
     e2e)     cmd_e2e "$@" ;;
     pbm)     cmd_pbm "$@" ;;
     chaos)   cmd_chaos "$@" ;;
+    demo)    cmd_demo "$@" ;;
     doctor)  cmd_doctor ;;
     ""|-h|--help|help) usage ;;
     *) err "unknown command '$cmd'"; echo; usage; exit 1 ;;

@@ -26,6 +26,7 @@ After a clone: `git submodule update --init`, then `./om bootstrap`.
 | MongoDB backup steps (`om_backup`, `shared/om`) | `.claude/rules/om-backup.md`, which loads by itself when a session here reads those files |
 | How the system fits together | `docs/topology.md` (Part 10: containers, networks, addresses), `docs/glossary.md` |
 | Running and checking the stack | `README.md`, `./om` |
+| Recording a narrated demo video of a feature | the skill `demo-recorder`, run by `./om demo`; demo content stays in the gitignored `demos/` |
 | Handing work to an unattended agent | `docs/delegating-to-an-agent.md`, `harness/agent-brief.md` |
 
 `notes/`, `plans/` and `todo/` are untracked working state (see `.gitignore`); a fresh clone
