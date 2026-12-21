@@ -1629,6 +1629,43 @@ ensure_pmm_managed() {
   fi
 }
 
+# Where pmm_managed_carry keeps the build between the old container and the new one.
+PMM_MANAGED_CARRY="$STATE_DIR/pmm-managed-carry"
+
+# A recreated container boots the image's own pmm-managed before ensure_pmm_managed
+# can put the working tree's back, and that binary rewrites the settings row as it
+# knows it. The pinned image's predates Operations (2026-09-01), so every recreate
+# deleted settings.om with the advisors settings, and the working tree's build then
+# wrote {"enabled": null}: Operations off. It also swaps the encryption bookkeeping
+# the two binaries keep. So the build the old container ran is copied out before
+# compose can remove it, and into the new container before it first starts: `docker
+# cp` can write /usr/sbin, which the container's own user cannot. The image's
+# pmm-managed then never runs against a /srv the working tree's has written. A removed container (./om reset all) has nothing
+# to carry.
+pmm_managed_carry_out() {
+  rm -rf "$PMM_MANAGED_CARRY"
+  [[ "${OM_PMM_MANAGED:-1}" == "0" ]] && return 0
+  docker inspect "$PMM_CONTAINER" >/dev/null 2>&1 || return 0
+  mkdir -p "$PMM_MANAGED_CARRY"
+  docker cp "$PMM_CONTAINER:$PMM_MANAGED_STAMP" "$PMM_MANAGED_CARRY/stamp" >/dev/null 2>&1 \
+    && docker cp "$PMM_CONTAINER:/usr/sbin/pmm-managed" "$PMM_MANAGED_CARRY/pmm-managed" >/dev/null 2>&1 \
+    || rm -rf "$PMM_MANAGED_CARRY"
+}
+
+pmm_managed_carry_in() { # container id before compose ran
+  [[ -f "$PMM_MANAGED_CARRY/pmm-managed" ]] || return 0
+  local now; now="$(docker inspect -f '{{.Id}}' "$PMM_CONTAINER" 2>/dev/null || true)"
+  if [[ -n "$now" && "$now" != "$1" ]]; then
+    if docker cp "$PMM_MANAGED_CARRY/pmm-managed" "$PMM_CONTAINER:/usr/sbin/pmm-managed" >/dev/null 2>&1 \
+      && docker cp "$PMM_MANAGED_CARRY/stamp" "$PMM_CONTAINER:$PMM_MANAGED_STAMP" >/dev/null 2>&1; then
+      ok "pmm-managed: the new container starts on the working-tree build the old one ran"
+    else
+      warn "pmm-managed: could not carry the working-tree build over; the image's binary starts first"
+    fi
+  fi
+  rm -rf "$PMM_MANAGED_CARRY"
+}
+
 # PMM_EXTENSIONS_ADDRESS as PMM's nginx can use it: pmm/.env's value, with
 # host.docker.internal swapped for the address it stands for.
 #
@@ -1714,6 +1751,14 @@ start_pmm() {
   # investigations at the wrong thing entirely. harness/pmm-compose.override.yml
   # sets a start period that matches a cold start, which is what stops that
   # happening; the elapsed time here is how anyone would notice if it came back.
+  # Created first and started second only when there is a build to carry over, so
+  # the cold path stays one `up`.
+  local before; before="$(docker inspect -f '{{.Id}}' "$PMM_CONTAINER" 2>/dev/null || true)"
+  pmm_managed_carry_out
+  if [[ -f "$PMM_MANAGED_CARRY/pmm-managed" ]]; then
+    pmm_compose up --no-start || die "docker compose could not create pmm-server"
+    pmm_managed_carry_in "$before"
+  fi
   local t0=$SECONDS
   if ! pmm_compose up -d --wait --wait-timeout 300; then
     err "pmm-server did not become healthy (gave up after $((SECONDS - t0))s)"
