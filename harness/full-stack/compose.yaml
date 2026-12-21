@@ -45,9 +45,9 @@ services:
       PMM_PUBLIC_ADDRESS: pmm-server # ...which refuses to start without a public address
       # Wires pmm-managed's own OpenManager probe/bootstrap client (distinct
       # from PMM_EXTENSIONS_ADDRESS above, which only points PMM's nginx proxy at
-      # the side-car). PMM_EXTENSIONS_TOKEN must equal SEP's derived
-      # EXTENSIONS_INTERNAL_TOKEN - HMAC-SHA256 of the SECRET_KEY PMM mints into the
-      # pmm-extensions volume below, label b"extensions-internal-token". That key does not
+      # the side-car). PMM_EXTENSIONS_TOKEN must equal the token the side-car
+      # derives for PMM - HMAC-SHA256 of the SECRET_KEY PMM mints into the
+      # pmm-extensions volume below, under the label start.sh picks. That key does not
       # exist until pmm-server's first boot, so start.sh brings this
       # container up once, reads the minted key back out, computes the
       # token, and recreates pmm-server with it - `docker compose up` alone

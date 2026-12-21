@@ -325,11 +325,6 @@ SEP_ENV_FILE="$HARNESS_DIR/sep.env"
 # read on every ./om invocation, so nothing is remembered between them.
 SEP_DB_DIR="${OM_SEP_DB_DIR:-}"
 
-# Render the dotenv SEP reads, and point it there.
-#
-# With the default backend this is SEP/.env verbatim, so nothing changes. With the
-# data on disk it is SEP/.env minus the database credentials, because a password for
-# a SQLite file is not merely unnecessary -- it makes the URL invalid.
 # The SEP setting that pmm/.env's PMM_EXTENSIONS_TOKEN pairs with: a SEP checkout that
 # knows EXTENSIONS_PMM_SERVER_TOKEN refuses the internal token on the routes PMM calls.
 sep_pmm_token_key() {
@@ -338,6 +333,23 @@ sep_pmm_token_key() {
   else
     printf 'EXTENSIONS_INTERNAL_TOKEN\n'
   fi
+}
+
+# The same for a PMM Extensions image (`run <image>`) or container (`exec <container>`),
+# read from the code it runs. Fails when that code is not where the side-car keeps it.
+ext_pmm_token_key() {
+  local found probe='test -f app/core/config.py || exit 1
+    if grep -q EXTENSIONS_PMM_SERVER_TOKEN app/core/config.py; then echo new; else echo old; fi'
+  if [[ "$1" == run ]]; then
+    found="$(docker run --rm --pull never --entrypoint sh "$2" -c "$probe" 2>/dev/null)" || true
+  else
+    found="$(docker exec "$2" sh -c "$probe" 2>/dev/null)" || true
+  fi
+  case "$found" in
+    new) printf 'EXTENSIONS_PMM_SERVER_TOKEN\n' ;;
+    old) printf 'EXTENSIONS_INTERNAL_TOKEN\n' ;;
+    *) return 1 ;;
+  esac
 }
 
 # Moves PMM's token in a SEP dotenv to the setting this SEP checkout pairs it with, so
@@ -354,6 +366,11 @@ sep_env_pair_token() {
   dim "${file#"$ROOT"/}: PMM's token moved from $other to $want, the setting this SEP pairs it with"
 }
 
+# Render the dotenv SEP reads, and point it there.
+#
+# With the default backend this is SEP/.env verbatim, so nothing changes. With the
+# data on disk it is SEP/.env minus the database credentials, because a password for
+# a SQLite file is not merely unnecessary -- it makes the URL invalid.
 render_sep_env() {
   local src="$SEP_DIR/.env"
   [[ -f "$src" ]] || { export ENV_FILE="$src"; return 0; }
@@ -1759,6 +1776,18 @@ start_release() {
     info "pulling $img"
     docker pull -q "$img" >/dev/null || die "could not pull $img - check the pin and your network"
   done
+
+  # Read from the pinned image on every start, as a new pin can move PMM's token to
+  # another setting; compose.yaml names the side-car's setting from this line.
+  local setting
+  img="$(env_value "$RELEASE_VERSIONS" PMM_EXTENSIONS_IMAGE)"
+  setting="$(ext_pmm_token_key run "$img")" || die "cannot tell which setting $img takes PMM's token in"
+  if [[ "$(env_value "$RELEASE_ENV" PMM_EXTENSIONS_TOKEN_SETTING)" != "$setting" ]]; then
+    ( umask 077 && { grep -v '^PMM_EXTENSIONS_TOKEN_SETTING=' "$RELEASE_ENV" || true
+        printf 'PMM_EXTENSIONS_TOKEN_SETTING=%s\n' "$setting"; } > "$RELEASE_ENV.tmp" )
+    mv "$RELEASE_ENV.tmp" "$RELEASE_ENV"
+    dim "${RELEASE_ENV#"$ROOT"/}: the side-car takes PMM's token as $setting"
+  fi
 
   local t0=$SECONDS
   if ! release_compose up -d --wait --wait-timeout 600; then
@@ -3168,10 +3197,13 @@ om_pmm_key() {
 
 # SEP/.env's Grafana service account token (role Admin), which SEP accepts on every route,
 # else the internal token, which a SEP that pairs PMM with its own token refuses on PMM's routes.
+# The side-car keeps its Grafana token in its state volume; PMM's token is the fallback there,
+# and a side-car that takes it as EXTENSIONS_PMM_SERVER_TOKEN admits it only to PMM's routes.
 sep_token() {
   local token
   if release_mode; then
-    token="$(env_value "$RELEASE_ENV" PMM_EXTENSIONS_TOKEN)"
+    token="$(docker exec "$EXTENSIONS_CONTAINER" cat /home/extensions/state/grafana_service_account_token 2>/dev/null || true)"
+    [[ -n "$token" ]] || token="$(env_value "$RELEASE_ENV" PMM_EXTENSIONS_TOKEN)"
     [[ -n "$token" ]] || die "no token in ${RELEASE_ENV#"$ROOT"/} - ./om bootstrap --release first"
     printf '%s\n' "$token"
     return 0
@@ -3182,6 +3214,8 @@ sep_token() {
     return 0
   fi
   [[ -x "$SEP_DIR/venv/bin/python" ]] || die "SEP venv missing — run ./om setup first"
+  [[ "$(sep_pmm_token_key)" == EXTENSIONS_INTERNAL_TOKEN ]] \
+    || warn "SEP/.env has no Grafana token, and this SEP refuses the internal one on PMM's routes: ./om env --create"
   ( cd "$SEP_DIR" && "$SEP_DIR/venv/bin/python" -c \
       'from app.core.security import get_internal_token; print(get_internal_token() or "")' \
   ) 2>/dev/null || die "could not derive the internal token"
@@ -4936,6 +4970,17 @@ verify_server() {
       vfail internal "$PMM_CONTAINER runs with an older PMM_EXTENSIONS_TOKEN than pmm/.env: ./om restart pmm"
     else
       vpass internal "PMM's token is SEP's $key"
+    fi
+  else
+    want="$(env_value "$RELEASE_ENV" PMM_EXTENSIONS_TOKEN)"
+    have="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$PMM_CONTAINER" | sed -n 's/^PMM_EXTENSIONS_TOKEN=//p')"
+    if ! key="$(ext_pmm_token_key exec "$EXTENSIONS_CONTAINER")"; then
+      vfail internal "cannot tell which setting $EXTENSIONS_CONTAINER takes PMM's token in: is it running?"
+    elif [[ -z "$want" || "$have" != "$want" \
+        || "$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$EXTENSIONS_CONTAINER" | sed -n "s/^$key=//p")" != "$want" ]]; then
+      vfail internal "$PMM_CONTAINER and $EXTENSIONS_CONTAINER do not both run with ${RELEASE_ENV#"$ROOT"/}'s token as $key: ./om start pmm"
+    else
+      vpass internal "PMM's token is the side-car's $key"
     fi
   fi
 

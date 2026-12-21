@@ -3,10 +3,11 @@
 # deriving PMM_EXTENSIONS_TOKEN from whatever SECRET_KEY this boot's pmm-server
 # actually minted rather than needing one supplied ahead of time.
 #
-# compose.yaml alone cannot do this: PMM_EXTENSIONS_TOKEN must equal SEP's own
-# derived EXTENSIONS_INTERNAL_TOKEN (HMAC-SHA256 of the SECRET_KEY PMM writes into
-# the pmm-extensions volume on first boot, label b"extensions-internal-token" - see SEP's
-# Settings.derive_internal_token), and that key does not exist until
+# compose.yaml alone cannot do this: PMM_EXTENSIONS_TOKEN must equal the token
+# the side-car derives for PMM, an HMAC-SHA256 of the SECRET_KEY PMM writes into
+# the pmm-extensions volume on first boot. Its label is b"extensions-pmm-server-token"
+# in a side-car that knows EXTENSIONS_PMM_SERVER_TOKEN, which refuses the internal
+# token on PMM's routes, else b"extensions-internal-token". That key does not exist until
 # pmm-server has already started once. So this script starts pmm-server and
 # sep-sidecar with the placeholder, waits for sep-sidecar to read the minted
 # key, computes the matching token, and recreates pmm-server with it before
@@ -53,11 +54,18 @@ until [[ "$(docker inspect -f '{{.State.Health.Status}}' om-demo-sep-sidecar-1 2
 done
 
 echo "==> Deriving PMM_EXTENSIONS_TOKEN from this boot's SECRET_KEY"
+found="$(docker exec om-demo-sep-sidecar-1 sh -c 'test -f app/core/config.py || exit 1
+    if grep -q EXTENSIONS_PMM_SERVER_TOKEN app/core/config.py; then echo new; else echo old; fi')" || true
+case "$found" in
+    new) label=extensions-pmm-server-token ;;
+    old) label=extensions-internal-token ;;
+    *) echo "Cannot tell which token sep-sidecar admits PMM with: no app/core/config.py in it" >&2; exit 1 ;;
+esac
 secret_key="$(docker exec om-demo-sep-sidecar-1 cat /run/secrets/extensions/SECRET_KEY)"
 token="$(python3 -c "
 import hmac, hashlib, sys
-print(hmac.new(sys.argv[1].encode(), b'extensions-internal-token', hashlib.sha256).hexdigest())
-" "$secret_key")"
+print(hmac.new(sys.argv[1].encode(), sys.argv[2].encode(), hashlib.sha256).hexdigest())
+" "$secret_key" "$label")"
 
 echo "==> Writing PMM_EXTENSIONS_TOKEN to .env and recreating pmm-server"
 # .env, not a one-off overlay: compose auto-loads it for every subsequent

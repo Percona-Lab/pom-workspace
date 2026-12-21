@@ -43,8 +43,10 @@ genuine first-boot test rather than a restart of the previous one.
 
 `compose.yaml` alone cannot wire OpenManager's PMM-side probe correctly.
 Enabling it authenticates to SEP with `PMM_EXTENSIONS_TOKEN`, which must equal
-SEP's own derived internal token - an HMAC of a secret (`SECRET_KEY`) that
+the token SEP derives for PMM - an HMAC of a secret (`SECRET_KEY`) that
 PMM itself mints on first boot and writes into the shared `pmm-extensions` volume.
+That is `EXTENSIONS_PMM_SERVER_TOKEN` in a side-car that has it, which refuses
+the internal token on PMM's routes, else the internal token.
 That secret does not exist until pmm-server has already started once, so
 `start.sh` brings pmm-server and sep-sidecar up first, reads the minted
 secret back out, derives the matching token into `.env` (which compose

@@ -52,11 +52,13 @@ services:
     # PMM's /extensions/ instead.
     ports:
       - "127.0.0.1:8000:9000"
+    # A list, so .env can name the setting PMM's token goes in: EXTENSIONS_PMM_SERVER_TOKEN
+    # in an image that has it, which then refuses the internal token on PMM's routes.
     environment:
-      SECRETS_DIR: /run/secrets/extensions
-      EXTENSIONS_INTERNAL_TOKEN: ${PMM_EXTENSIONS_TOKEN:?generated into .env by ./om}
+      - SECRETS_DIR=/run/secrets/extensions
+      - ${PMM_EXTENSIONS_TOKEN_SETTING:-EXTENSIONS_INTERNAL_TOKEN}=${PMM_EXTENSIONS_TOKEN:?generated into .env by ./om}
       # Where Nomad jobs on the nodes download from, so a name they resolve.
-      BASE_URL: https://pmm-server:8443/extensions
+      - BASE_URL=https://pmm-server:8443/extensions
     volumes:
       - pmm-extensions:/run/secrets/extensions:ro
       # The minted ENCRYPTION_KEY and Grafana token; losing the key is unrecoverable.

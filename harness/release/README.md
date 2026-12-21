@@ -68,5 +68,10 @@ printf 'PMM_EXTENSIONS_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env
 docker compose --env-file versions.env --env-file .env up -d --wait
 ```
 
+An extensions image that has `EXTENSIONS_PMM_SERVER_TOKEN` refuses the internal
+token on the routes PMM calls, so with one pinned, add
+`PMM_EXTENSIONS_TOKEN_SETTING=EXTENSIONS_PMM_SERVER_TOKEN` to `.env`. `./om` reads
+the pinned image and writes that line itself.
+
 Build the node images with `--build-arg PMM_CLIENT_OVERLAY=full`, plus
 `PMM_CLIENT_FB_IMAGE` and `PMM_CLIENT_CHANNEL` from `versions.env`.
