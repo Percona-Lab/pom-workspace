@@ -504,10 +504,13 @@ PMM_MANAGED_STAMP=/usr/sbin/.pmm-managed.om-stamp
 PMM_RACE="${OM_PMM_RACE:-0}"
 PMM_MAKE_ARGS=()
 [[ "$PMM_RACE" == "1" ]] || PMM_MAKE_ARGS=(PMM_RACE_FLAG=)
-# A string that only the working tree's router emits (lib/constants.ts ::
-# SEP_MYSQL_BACKUPS_PATH). Its presence in the deployed bundle is the cheap
-# "is this our UI, with the SEP apps?" probe.
-PMM_UI_SEP_MARKER='extensions/mysql-backups'
+# Strings only a UI with the PMM Extensions apps carries, as an extended regex. Its
+# presence in the deployed bundle is the cheap "is this our UI, with the PMM
+# Extensions apps?" probe. Until PMM-15948 the router's path constant held
+# `extensions/mysql-backups` whole; since then it is built from two template parts,
+# so a current bundle is known by the Apps menu item's id, `extensions-mysql-backups`
+# (contexts/navigation/navigation.constants.ts), which both carry.
+PMM_UI_EXTENSIONS_MARKER='extensions[/-]mysql-backups'
 
 SEP_BACKEND_PORT=8000
 SEP_FRONTEND_PORT=5174
@@ -1501,9 +1504,9 @@ ensure_submodules() {
 # ---------------------------------------------------------------------------
 
 # 0 when the bundle nginx serves is our working tree's (i.e. carries the SEP apps).
-pmm_ui_has_sep() {
+pmm_ui_has_extensions() {
   docker exec -i --user root "$PMM_CONTAINER" \
-    grep -rqs "$PMM_UI_SEP_MARKER" "$PMM_UI_DIR" 2>/dev/null
+    grep -rqsE "$PMM_UI_EXTENSIONS_MARKER" "$PMM_UI_DIR" 2>/dev/null
 }
 
 # The devcontainer image has node but neither pnpm nor corepack, and `ui`'s own
@@ -1532,8 +1535,8 @@ ensure_pmm_ui() {
     dim "pmm-ui: skipped (OM_PMM_UI=0) — SEP apps will be missing from the UI"
     return 0
   fi
-  if [[ "$force" != "1" ]] && pmm_ui_has_sep; then
-    ok "pmm-ui: working tree bundle already deployed (SEP apps present)"
+  if [[ "$force" != "1" ]] && pmm_ui_has_extensions; then
+    ok "pmm-ui: working tree bundle already deployed (PMM Extensions apps present)"
     return 0
   fi
   ensure_container_pnpm || { warn "pmm-ui: left at the image's bundle — SEP apps missing"; return 0; }
@@ -1543,12 +1546,12 @@ ensure_pmm_ui() {
   # No -t: there is no TTY here. build-ui restarts grafana at the end so the
   # pmm-compat plugin is reloaded alongside the new bundle.
   if docker exec -i --user root --workdir="$PMM_WORKDIR" "$PMM_CONTAINER" make build-ui >"$log" 2>&1; then
-    if pmm_ui_has_sep; then
-      ok "pmm-ui: deployed — /pmm-ui/sep/atw and /pmm-ui/sep/mysql-backups are live"
+    if pmm_ui_has_extensions; then
+      ok "pmm-ui: deployed — /pmm-ui/extensions/atw and /pmm-ui/extensions/mysql-backups are live"
     else
       # A clean build whose output lacks the marker means the checked-out branch
-      # does not carry the SEP routes, not that the deploy failed.
-      warn "pmm-ui: built, but no SEP routes in it — is this branch missing PMM-15216?"
+      # does not carry the PMM Extensions routes, not that the deploy failed.
+      warn "pmm-ui: built, but no PMM Extensions routes in it — is this branch missing PMM-15216?"
     fi
   else
     warn "pmm-ui: build failed — UI left at the image's bundle (SEP apps missing)"
@@ -2989,7 +2992,7 @@ cmd_status() {
     status_release
   elif [[ "$(docker inspect -f '{{.State.Running}}' "$PMM_CONTAINER" 2>/dev/null)" == "true" ]]; then
     local ui_note="image bundle — no SEP apps, run './om build ui'"
-    pmm_ui_has_sep && ui_note="working tree UI, SEP apps included"
+    pmm_ui_has_extensions && ui_note="working tree UI, PMM Extensions apps included"
     status_line pmm 0 "https://localhost:$PMM_HTTPS_PORT (container $PMM_CONTAINER)"
     dim "ui: $ui_note"
     print_uris pmm
