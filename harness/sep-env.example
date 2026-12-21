@@ -45,9 +45,10 @@ CELERY__BEAT_DBURI=postgresql://pmm_extensions:@sep-password@127.0.0.1:5432/pmm_
 # --- being reached by PMM ---------------------------------------------------
 #
 # pmm-managed proxies SEP's inventory app, and presents PMM_EXTENSIONS_TOKEN as a bearer
-# when it does. SEP accepts that token only when it equals EXTENSIONS_INTERNAL_TOKEN, in
-# which case the caller becomes a synthetic non-admin service principal rather
-# than a Grafana user (app/api/deps.py).
+# when it does. SEP accepts that token only when it equals the setting below, in
+# which case the caller becomes a synthetic non-admin principal rather than a
+# Grafana user (app/api/deps.py). A SEP checkout that knows EXTENSIONS_PMM_SERVER_TOKEN
+# takes PMM's token there instead, and ./om moves this line to it (sep_env_pair_token).
 #
 # Setting it here rather than leaving it derived is the point. SEP falls back to
 # HMAC-SHA256 over SECRET_KEY when this is unset, which is a fine default for

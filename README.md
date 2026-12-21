@@ -677,7 +677,7 @@ stops on a FAIL (`--no-verify` skips that):
 
 | Check | |
 | --- | --- |
-| `./om verify server` | PMM ready, Grafana answers, PMM reaches PMM Extensions, PMM accepts SEP's Grafana token, both sides share one internal token, Operations is on, the public address PMM stores is the container's `PMM_PUBLIC_ADDRESS` (an empty one leaves every sweep with no host); in the release stack, the running images are the ones `harness/release/versions.env` pins |
+| `./om verify server` | PMM ready, Grafana answers, PMM reaches PMM Extensions, PMM accepts SEP's Grafana token, PMM's `PMM_EXTENSIONS_TOKEN` is the SEP setting that takes it (`EXTENSIONS_PMM_SERVER_TOKEN`, or `EXTENSIONS_INTERNAL_TOKEN` on a SEP from before it), Operations is on, the public address PMM stores is the container's `PMM_PUBLIC_ADDRESS` (an empty one leaves every sweep with no host); in the release stack, the running images are the ones `harness/release/versions.env` pins |
 | `./om verify estate` | every running sandbox node is a PMM node with a connected agent (and a service, for a database), and is in the Operations estate; a fault node whose scan fails by design is an info line when it fails with its fault's code, a warning otherwise; rows Operations keeps for nodes PMM no longer has are warnings |
 | `./om verify topology` | the latest topology snapshot is fresh, and each running member's state, role, cluster and status match what its replica set reports |
 
