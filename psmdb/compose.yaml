@@ -83,8 +83,13 @@ x-node: &node
   # The same relaxation happens to be what systemd (PID 1 in this image) needs
   # too: it manages its own cgroup subtree the same way Nomad does, and the
   # tmpfs mounts below are the standard systemd-in-Docker recipe for /run.
+  #
+  # SYS_PTRACE lets root read another user's /proc/<pid>/environ and root, as on
+  # a real host: the inventory probe reads how pbm-agent (run as mongod) gets its
+  # connection string there, and without it reports no_privilege.
   cap_add:
     - SYS_ADMIN
+    - SYS_PTRACE
   security_opt:
     - apparmor:unconfined
     - seccomp:unconfined
@@ -133,6 +138,7 @@ x-client-node: &client-node
     - "host.docker.internal:host-gateway"
   cap_add:
     - SYS_ADMIN
+    - SYS_PTRACE
   security_opt:
     - apparmor:unconfined
     - seccomp:unconfined
