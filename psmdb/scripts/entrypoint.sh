@@ -34,6 +34,13 @@ MONGOS_CONF="/etc/mongos-node.conf"
 
 log() { printf '[entrypoint] %s\n' "$*" >&2; }
 
+# systemd hands a unit its credentials (LoadCredential=, LoadCredentialEncrypted=)
+# through a mount under /run/credentials that is only visible when / is a shared
+# mount. Docker makes it private and systemd skips its own make-rshared inside a
+# container, so without this a unit that loads credentials (the pbm-agent that
+# Operations installs) starts without them.
+mount --make-rshared / || log "could not make / a shared mount: units that load credentials will not start"
+
 # The keyfile arrives as a read-only bind mount shared by every node. mongod
 # refuses one that is group/world readable and refuses one it does not own, so
 # copy rather than use it in place — a bind mount cannot be chowned.
