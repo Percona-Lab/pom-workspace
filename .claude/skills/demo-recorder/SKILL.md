@@ -71,6 +71,7 @@ import { url, clickAt, hover, terminalType, terminalClose, killModal } from '../
 
 const fleet = {
   name: 'overview',
+  title: 'The overview page',        // optional chapter title; defaults to the name
   url: () => url('/some/path'),      // a FUNCTION, so loading the spec needs no target
   settle: 4200,                      // ms to let the page settle before beat 0
   // noLogin: true,                  // for a page that needs no login
@@ -90,6 +91,23 @@ export default {
 `order` interleaves deck slides and scenes in the final film. `{ deck: '01-03' }`
 is a slide range; `{ deck: '04' }` a single slide; `{ scene: 'overview' }` a
 recorded scene (matched by `name`). Omit `order` to just play the scenes in order.
+
+### Chapters
+
+The film carries chapter markers, the way YouTube marks its slider:
+
+- each scene is one chapter, titled by the scene's `title` (else its `name`);
+- each slide whose narration heading has a `(Title)` starts a chapter with that
+  title; an untitled slide joins the chapter before it;
+- a step's own `title` (`{ deck: '01-03', title: 'Why' }`) makes the whole step one
+  chapter, and `chapter: false` makes it join the chapter before it.
+
+Besides `out/<name>.mp4` with the chapters embedded (mpv, VLC and QuickTime show them),
+the stitch writes `out/<name>.chapters.txt`, one `m:ss Title` line per chapter to
+paste into a YouTube description or under a shared link, and `out/<name>.chapters.vtt`
+for a web page's player. It warns when YouTube would ignore them: fewer than three
+chapters, or one shorter than 10 s. `--assemble` adds chapters to a film already
+recorded. Chapter titles are on-screen text: the hard rules above bind them.
 
 ## The beat model
 
@@ -161,9 +179,9 @@ If the demo has a deck, `deck.html` is a self-contained page that:
   default;
 - sets `window.__deckSlides` to the total slide count.
 
-`narration.txt` has one block per slide, each headed `## slide-NN` (an optional
-`(Title)` after the number is ignored); a `## ---` line separates sections and is
-never read aloud.
+`narration.txt` has one block per slide, each headed `## slide-NN`, optionally
+followed by a `(Title)` that names the slide's chapter and is never read aloud; a
+`## ---` line separates sections and is never read aloud.
 
 ### A minimal made-up deck (illustrative only - not a real demo)
 

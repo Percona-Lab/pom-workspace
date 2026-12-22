@@ -5,9 +5,9 @@
 // Deck HTML contract (documented in the skill):
 //   - showing slide N (1-based) via the URL hash `#<n>`, slide 1 by default;
 //   - setting `window.__deckSlides` to the total number of slides.
-// Narration file: one block per slide, each headed `## slide-NN` (an optional
-// "(Title)" after the number is ignored). A `## ---` line separates sections and
-// is never read aloud.
+// Narration file: one block per slide, each headed `## slide-NN`, optionally followed
+// by a "(Title)" that names the slide's chapter and is never read aloud. A `## ---`
+// line separates sections and is never read aloud.
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdirSync } from 'node:fs';
@@ -32,6 +32,13 @@ function parseNarration(text) {
     byId[marks[i].id] = body;
   }
   return byId;
+}
+
+// Slide id -> the "(Title)" of its narration heading, for slides that have one.
+export function deckTitles(text) {
+  const titles = {};
+  for (const m of text.matchAll(/^##\s+slide-(\d+)\b[^(\n]*\((.+)\)\s*$/gim)) titles[pad2(Number(m[1]))] = m[2].trim();
+  return titles;
 }
 
 export async function buildDeck({ html, narration, name = 'deck' }) {

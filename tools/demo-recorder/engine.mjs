@@ -5,7 +5,7 @@
 import { chromium } from 'playwright';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, existsSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { resolve, basename } from 'node:path';
 import ffmpegPath from 'ffmpeg-static';
 import { VIEWPORT, CURSOR_INIT, login as defaultLogin, WORK, OUT, AUDIO, clickAt } from './lib.mjs';
 
@@ -179,12 +179,53 @@ export async function recordScene(scene) {
   return assembleFromMeta(name, meta);
 }
 
-// Concatenate finished MP4s into one film (re-encode for a safe concat).
-export function concatScenes(mp4s, outPath) {
+// Concatenate finished MP4s into one film (re-encode for a safe concat). Each chapter
+// { title, first } starts at piece `first`; the film carries them as MP4 chapters, and
+// <film>.chapters.txt (YouTube) and <film>.chapters.vtt (web players) list them too.
+export function concatScenes(mp4s, outPath, chapters = []) {
   const inputs = []; mp4s.forEach((m) => inputs.push('-i', m));
   const v = mp4s.map((_, i) => `[${i}:v][${i}:a]`).join('');
   const filter = `${v}concat=n=${mp4s.length}:v=1:a=1[v][a]`;
-  execFileSync(ffmpegPath, ['-y', ...inputs, '-filter_complex', filter, '-map', '[v]', '-map', '[a]',
+  const marks = chapterMarks(mp4s, chapters);
+  const meta = { input: [], map: [] };
+  if (marks.length) {
+    const f = resolve(WORK, `${basename(outPath, '.mp4')}.ffmeta`);
+    writeFileSync(f, ffmetadata(marks));
+    meta.input = ['-f', 'ffmetadata', '-i', f];
+    meta.map = ['-map_chapters', String(mp4s.length)];
+  }
+  execFileSync(ffmpegPath, ['-y', ...inputs, ...meta.input, '-filter_complex', filter, '-map', '[v]', '-map', '[a]', ...meta.map,
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-preset', 'veryfast', '-crf', '23', '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', outPath], { stdio: 'inherit' });
+  if (marks.length) writeChapterLists(marks, outPath);
   return outPath;
+}
+
+// --- chapters -------------------------------------------------------------
+// Start and end of each chapter in ms, from the lengths of the pieces before it.
+function chapterMarks(mp4s, chapters) {
+  if (!chapters.length) return [];
+  const starts = [0];
+  mp4s.forEach((m, i) => { starts[i + 1] = starts[i] + probe(m) * 1000; });
+  const total = Math.round(starts[mp4s.length]);
+  const marks = chapters.map((c, i) => ({ title: c.title, start: Math.round(starts[i ? c.first : 0]) }));
+  marks.forEach((m, i) => { m.end = i + 1 < marks.length ? marks[i + 1].start : total; });
+  return marks;
+}
+
+function ffmetadata(marks) {
+  const esc = (t) => t.replace(/[=;#\\\n]/g, (c) => `\\${c}`);
+  return [';FFMETADATA1', ...marks.flatMap((m) => ['[CHAPTER]', 'TIMEBASE=1/1000', `START=${m.start}`, `END=${m.end}`, `title=${esc(m.title)}`]), ''].join('\n');
+}
+
+function writeChapterLists(marks, outPath) {
+  const long = marks[marks.length - 1].end >= 3600000;
+  const yt = (ms) => { const s = Math.floor(ms / 1000); const mm = Math.floor(s / 60) % 60; const ss = String(s % 60).padStart(2, '0');
+    return long ? `${Math.floor(s / 3600)}:${String(mm).padStart(2, '0')}:${ss}` : `${Math.floor(s / 60)}:${ss}`; };
+  const vtt = (ms) => new Date(ms).toISOString().slice(11, 23);
+  const base = outPath.replace(/\.mp4$/, '');
+  writeFileSync(`${base}.chapters.txt`, marks.map((m) => `${yt(m.start)} ${m.title}`).join('\n') + '\n');
+  writeFileSync(`${base}.chapters.vtt`, ['WEBVTT', '', ...marks.flatMap((m, i) => [String(i + 1), `${vtt(m.start)} --> ${vtt(m.end)}`, m.title, ''])].join('\n'));
+  // YouTube shows chapters only for three or more, each at least 10 s long.
+  if (marks.length < 3) console.error(`chapters: ${marks.length} of them; YouTube shows chapters only from three`);
+  for (const m of marks) if (m.end - m.start < 10000) console.error(`chapters: '${m.title}' lasts ${((m.end - m.start) / 1000).toFixed(1)} s; YouTube drops every chapter when one is under 10 s`);
 }

@@ -16,8 +16,10 @@
 // Spec shape (demo.mjs default export):
 //   { name?, deck?: { html, narration }, scenes: [scene...],
 //     order: [ { deck: '01-07' } | { deck: '03' } | { scene: 'fleet' }, ... ] }
-// A scene is { name, url, settle?, noLogin?, setup?, login?, beats }; give `url`
-// as a function (() => url('/path')) so loading the spec never needs the target.
+// A scene is { name, title?, url, settle?, noLogin?, setup?, login?, beats }; give
+// `url` as a function (() => url('/path')) so loading the spec never needs the target.
+// An order step may carry `title` (the whole step is one chapter) or `chapter: false`
+// (it joins the chapter before it).
 import { resolve, basename } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -43,7 +45,7 @@ if (!process.env.OM_DEMO_WORK) process.env.OM_DEMO_WORK = resolve(demoDir, 'work
 if (!process.env.OM_DEMO_OUT) process.env.OM_DEMO_OUT = resolve(demoDir, 'out');
 
 const { recordScene, concatScenes, assembleFromMeta } = await import('./engine.mjs');
-const { buildDeck } = await import('./deck.mjs');
+const { buildDeck, deckTitles } = await import('./deck.mjs');
 const { WORK, OUT } = await import('./lib.mjs');
 const spec = (await import(pathToFileURL(specPath).href)).default;
 const name = spec.name || basename(demoDir);
@@ -92,13 +94,28 @@ if (assemble) {
 
 // stitch per order
 const order = spec.order || (spec.scenes || []).map((s) => ({ scene: s.name }));
-const pieces = [];
+// Chapters: a step with a `title` is one chapter; otherwise each scene is one (its
+// `title`, else its name) and so is each slide whose narration heading has a (Title).
+// An untitled slide, or a step with `chapter: false`, joins the chapter before it.
+const slideTitles = spec.deck?.narration ? deckTitles(readFileSync(resolve(demoDir, spec.deck.narration), 'utf8')) : {};
+const sceneTitle = (n) => (spec.scenes || []).find((s) => s.name === n)?.title || n.replace(/[-_]+/g, ' ').replace(/^./, (c) => c.toUpperCase());
+const pieces = []; const chapters = [];
+const chapter = (title) => chapters.push({ title, first: pieces.length });
 for (const step of order) {
-  if (step.deck) for (const id of expandRange(step.deck)) pieces.push(deckSeg(id));
-  else if (step.scene) pieces.push(sceneMp4(step.scene));
+  const own = step.chapter !== false;
+  if (own && step.title) chapter(step.title);
+  if (step.deck) {
+    for (const id of expandRange(step.deck)) {
+      if (own && !step.title && (slideTitles[id] || !chapters.length)) chapter(slideTitles[id] || `Slide ${id}`);
+      pieces.push(deckSeg(id));
+    }
+  } else if (step.scene) {
+    if (own && !step.title) chapter(sceneTitle(step.scene));
+    pieces.push(sceneMp4(step.scene));
+  }
 }
 const missing = pieces.filter((p) => !existsSync(p));
 if (missing.length) { console.error(`missing pieces for stitch:\n  ${missing.join('\n  ')}`); process.exit(1); }
 const out = resolve(OUT, `${name}.mp4`);
-concatScenes(pieces, out);
+concatScenes(pieces, out, chapters);
 console.error(`OUT ${out}`);

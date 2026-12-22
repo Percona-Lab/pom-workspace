@@ -734,6 +734,9 @@ the guide to writing one.
 ./om demo my-feature --assemble          # mux and stitch what is recorded, record nothing
 ```
 
+The film carries chapter markers for its slides and scenes, and `out/<name>.chapters.txt`
+lists them as timestamps for a YouTube description or a shared link.
+
 Narration is spoken by edge-tts, which sends each line to Microsoft's online service;
 `--tts piper` with `OM_DEMO_PIPER_MODEL` (a Piper `.onnx` voice) speaks offline.
 
